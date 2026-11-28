@@ -485,6 +485,35 @@ class WatchProgressTests(unittest.TestCase):
                 })
                 self.assertEqual(emitted, ["printing 12% layer 8/100"])
 
+    def test_preparation_positive_counters_do_not_mark_printing_started_or_set_high_water(self):
+        progress = WatchProgress()
+        for state in ("auto_leveling", "auto_leveling", "vibrating", "flow_calibrating"):
+            self.assertIsNone(progress.update({
+                **INFO, "state": "busy",
+                "project": {"state": state, "task_id": "-1", "filename": "sample.gcode",
+                            "progress": 5, "curr_layer": 2, "total_layers": 100},
+            }))
+        self.assertFalse(progress.saw_printing_progress)
+        self.assertIsNone(progress.max_progress)
+        self.assertIsNone(progress.max_layer)
+        # Transitioning to printing at lower counters (0%, layer 1/100) must not false-regress.
+        self.assertIsNone(progress.update({
+            **INFO, "state": "busy",
+            "project": {"state": "printing", "task_id": "-1", "filename": "sample.gcode",
+                        "progress": 0, "curr_layer": 1, "total_layers": 100},
+        }))
+        self.assertTrue(progress.saw_printing_progress)
+        # Now a subsequent start-only calibration phase must stop with identity_unverified.
+        stopped = progress.update({
+            **INFO, "state": "busy",
+            "project": {"state": "auto_leveling", "task_id": "-1", "filename": "sample.gcode",
+                        "progress": 0, "curr_layer": 0, "total_layers": 100},
+        })
+        self.assertEqual(stopped, {
+            "outcome": "unknown", "reason": "identity_unverified",
+            "phase": "printing", "progress": 0, "current_layer": 1, "total_layers": 100,
+        })
+
 
 class WatchTransportTests(unittest.TestCase):
     def test_fresh_query_ignores_both_correlated_stale_and_retained_reports(self):

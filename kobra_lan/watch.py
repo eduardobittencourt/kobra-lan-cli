@@ -250,6 +250,19 @@ class WatchProgress:
         self.last = {"phase": "printing", **merged}
         return None
 
+    def _validate_preparation(self, project):
+        fields = progress_fields(project)
+        progress = fields.get("progress")
+        current = fields.get("current_layer")
+        total = fields.get("total_layers")
+        if self._counter_regression(progress, current, total, allow_zero_progress=True):
+            return self.result("unknown", "identity_unverified")
+        preserved = self._preserved_scalars()
+        if total is not None and preserved.get("current_layer", 0) > total:
+            return self.result("unknown", "identity_unverified")
+        self.last = {"phase": "preparing", **preserved}
+        return None
+
     def _merge_transitional_counters(self, project, phase):
         fields = progress_fields(project)
         progress = fields.get("progress")
@@ -258,15 +271,14 @@ class WatchProgress:
         if self._counter_regression(progress, current, total, allow_zero_progress=True):
             return self.result("unknown", "identity_unverified")
         candidate = self._preserved_scalars()
-        if progress is not None and progress > 0:
+        if progress is not None and progress > 0 and progress >= candidate.get("progress", 0):
             candidate["progress"] = progress
         if total is not None:
             candidate["total_layers"] = total
-        if current is not None and current > 0:
+        if current is not None and current > 0 and current >= candidate.get("current_layer", 0):
             candidate["current_layer"] = current
         if candidate.get("current_layer", 0) > candidate.get("total_layers", 1_000_000):
             return self.result("unknown", "identity_unverified")
-        self._record_high_water(candidate)
         self.last = {"phase": phase, **candidate}
         return None
 
@@ -289,14 +301,12 @@ class WatchProgress:
                 fields = progress_fields(project)
                 if fields.get("progress", 0) > 0 or fields.get("current_layer", 0) > 0 or "total_layers" in fields:
                     self.last = {"phase": "paused", **fields}
-                    self._record_high_water(fields)
                 else:
                     self.last = {"phase": "paused"}
             elif state in STOPPING_STATES:
                 fields = progress_fields(project)
                 if fields.get("progress", 0) > 0 or fields.get("current_layer", 0) > 0 or "total_layers" in fields:
                     self.last = {"phase": "stopping", **fields}
-                    self._record_high_water(fields)
                 else:
                     self.last = {"phase": "stopping"}
             else:
@@ -336,9 +346,9 @@ class WatchProgress:
             if self.saw_printing_progress:
                 stop = self.result("unknown", "identity_unverified")
             else:
-                stop = self._merge_transitional_counters(project, "preparing")
+                stop = self._validate_preparation(project)
         elif state in PREPARATION_STATES or state == "resuming":
-            stop = self._merge_transitional_counters(project, "preparing")
+            stop = self._validate_preparation(project)
         elif state in PAUSED_STATES:
             stop = self._merge_transitional_counters(project, "paused")
         elif state in STOPPING_STATES:
