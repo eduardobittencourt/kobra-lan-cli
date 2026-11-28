@@ -464,8 +464,11 @@ class WatchProgressTests(unittest.TestCase):
         cases = (
             ("paused_conflicting_total", {"state": "paused", "progress": 20, "curr_layer": 16, "total_layers": 200}),
             ("stopping_conflicting_total", {"state": "stopping", "progress": 20, "curr_layer": 16, "total_layers": 200}),
+            ("cooldown_conflicting_total", {"state": "nozzle_cooling_off", "progress": 99, "curr_layer": 0, "total_layers": 200}),
+            ("preparing_conflicting_total", {"state": "nozzle_purging", "progress": 12, "curr_layer": 8, "total_layers": 200}),
             ("paused_positive_progress_drop", {"state": "paused", "progress": 5, "curr_layer": 8, "total_layers": 100}),
             ("stopping_positive_layer_drop", {"state": "stopping", "progress": 12, "curr_layer": 3, "total_layers": 100}),
+            ("cooldown_positive_progress_drop", {"state": "nozzle_cooling_off", "progress": 5, "curr_layer": 0, "total_layers": 100}),
         )
         for name, update_fields in cases:
             with self.subTest(case=name):

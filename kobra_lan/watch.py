@@ -336,9 +336,9 @@ class WatchProgress:
             if self.saw_printing_progress:
                 stop = self.result("unknown", "identity_unverified")
             else:
-                self.last = {"phase": "preparing", **self._preserved_scalars()}
+                stop = self._merge_transitional_counters(project, "preparing")
         elif state in PREPARATION_STATES or state == "resuming":
-            self.last = {"phase": "preparing", **self._preserved_scalars()}
+            stop = self._merge_transitional_counters(project, "preparing")
         elif state in PAUSED_STATES:
             stop = self._merge_transitional_counters(project, "paused")
         elif state in STOPPING_STATES:
