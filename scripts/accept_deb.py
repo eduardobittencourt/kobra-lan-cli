@@ -81,6 +81,12 @@ def installed_probes(probe, version, home, work, before):
     slots_help = probe("slots", "--help", probe_home=empty_home)
     assert "list" in slots_help
     assert "onboard" in probe("slots", "list", "--help", probe_home=empty_home).lower()
+    light_help = probe("light", "--help", probe_home=empty_home)
+    assert all(word in light_help for word in ("status", "on", "off"))
+    for action in ("status", "on", "off"):
+        assert "hardware_light_validated" in probe("light", action, "--help", probe_home=empty_home)
+    bare_light = probe("light", code=2, probe_home=empty_home, quiet_stderr=True)
+    assert "status, on, or off" in bare_light
     camera_help = probe("camera", "--help", probe_home=empty_home)
     assert all(word in camera_help for word in ("status", "snapshot", "pipe"))
     assert "18088" in probe("camera", "status", "--help", probe_home=empty_home)

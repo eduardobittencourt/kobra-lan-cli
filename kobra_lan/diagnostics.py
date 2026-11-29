@@ -8,7 +8,7 @@ from .config import ProtocolError
 from .mqtt import MQTT, MQTTFailure, MQTTIOFailure
 from .printer import payload_data
 from .profiles import ProfileSelectionError
-from .qualification import KOBRA_X, QUALIFICATION_SUMMARY, QUALIFIED_FIRMWARE, info_compatibility_issue
+from .qualification import QUALIFICATION_SUMMARY, info_compatibility_issue
 
 STAGES = ('configuration', 'dependencies', 'http_tcp', 'mqtt_tcp', 'tls_pin', 'mqtt_auth', 'status', 'compatibility')
 STAGE_TIMEOUT = 12
@@ -21,7 +21,7 @@ MESSAGES = {
     'tls_pin': 'Server certificate matches the saved fingerprint',
     'mqtt_auth': 'Pinned MQTT authentication and subscription succeeded',
     'status': 'A fresh correlated info report was received',
-    'compatibility': f'Pinned authenticated target reports qualified {KOBRA_X.short_name} model / firmware {QUALIFIED_FIRMWARE}',
+    'compatibility': f'Pinned authenticated target reports qualified {QUALIFICATION_SUMMARY}',
 }
 MQTT_STAGES = ('tls_pin', 'mqtt_auth', 'status')
 

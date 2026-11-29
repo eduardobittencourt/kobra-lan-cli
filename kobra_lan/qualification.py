@@ -9,6 +9,9 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 QUALIFIED_FIRMWARE = "2.0.2.2"
+QUALIFIED_FIRMWARES = frozenset({"2.0.2.2", "2.0.2.8"})
+_FW_2_0_2_2 = frozenset({"2.0.2.2"})
+_FW_2_0_2_8 = frozenset({"2.0.2.8"})
 _PLA_HIGH_SPEED_MATERIALS = frozenset({"PLA High Speed"})
 _PETG_MATERIALS = frozenset({"PETG"})
 _SINGLE_SLOT_1 = frozenset({((0, 1),)})
@@ -31,6 +34,7 @@ class StartHardwareEvidence:
     flow_calibration: bool
     allow_any_distinct_onboard_slot_map: bool = False
     allow_shared_onboard_slots: bool = False
+    firmware_versions: frozenset[str] = _FW_2_0_2_2
 
 
 @dataclass(frozen=True)
@@ -47,13 +51,19 @@ class PrinterQualification:
     delete_hardware_validated: bool
     camera_hardware_validated: bool = False
     discovery_hardware_validated: bool = False
+    light_hardware_validated: bool = False
+    control_validated_firmwares: frozenset[str] = frozenset()
+    delete_validated_firmwares: frozenset[str] = frozenset()
+    camera_validated_firmwares: frozenset[str] = frozenset()
+    discovery_validated_firmwares: frozenset[str] = frozenset()
+    light_validated_firmwares: frozenset[str] = frozenset()
 
 
 KOBRA_X = PrinterQualification(
     model_id=20030,
     model_name="Anycubic Kobra X",
     short_name="Kobra X",
-    firmware_versions=frozenset({QUALIFIED_FIRMWARE}),
+    firmware_versions=QUALIFIED_FIRMWARES,
     slicer_name="AnycubicSlicerNext",
     gcode_model_marker=b"; printer_model = Anycubic Kobra X",
     onboard_box=OnboardBoxTopology(box_id=-1, box_kind="onboard", slot_count=4),
@@ -100,6 +110,12 @@ KOBRA_X = PrinterQualification(
     delete_hardware_validated=True,
     camera_hardware_validated=True,
     discovery_hardware_validated=True,
+    light_hardware_validated=True,
+    control_validated_firmwares=_FW_2_0_2_2,
+    delete_validated_firmwares=_FW_2_0_2_2,
+    camera_validated_firmwares=QUALIFIED_FIRMWARES,
+    discovery_validated_firmwares=_FW_2_0_2_2,
+    light_validated_firmwares=_FW_2_0_2_8,
 )
 
 QUALIFIED_PRINTERS = MappingProxyType({KOBRA_X.model_id: KOBRA_X})
@@ -256,7 +272,8 @@ def is_start_hardware_validated(
             return False
     normalized_map = tuple(sorted(slot_map.items()))
     return any(
-        _evidence_matches_slot_map(evidence, normalized_map)
+        firmware in evidence.firmware_versions
+        and _evidence_matches_slot_map(evidence, normalized_map)
         and all(materials[paint_index] in evidence.materials for paint_index in slot_map)
         and auto_leveling is evidence.auto_leveling
         and vibration_compensation is evidence.vibration_compensation
@@ -265,45 +282,46 @@ def is_start_hardware_validated(
     )
 
 
+def _operation_hardware_validated(model_id, firmware, flag_attr, firmwares_attr):
+    profile = qualification_for_model_id(model_id)
+    if profile is None or type(firmware) is not str or firmware not in profile.firmware_versions:
+        return False
+    validated_firmwares = getattr(profile, firmwares_attr)
+    if validated_firmwares:
+        return firmware in validated_firmwares
+    return getattr(profile, flag_attr)
+
+
 def is_control_hardware_validated(model_id, firmware):
     """Return True when lifecycle controls are hardware-validated for model_id and firmware."""
-    profile = qualification_for_model_id(model_id)
-    return (
-        profile is not None
-        and type(firmware) is str
-        and firmware in profile.firmware_versions
-        and profile.control_hardware_validated
+    return _operation_hardware_validated(
+        model_id, firmware, "control_hardware_validated", "control_validated_firmwares"
     )
 
 
 def is_delete_hardware_validated(model_id, firmware):
     """Return True when stored-file deletion is hardware-validated for model_id and firmware."""
-    profile = qualification_for_model_id(model_id)
-    return (
-        profile is not None
-        and type(firmware) is str
-        and firmware in profile.firmware_versions
-        and profile.delete_hardware_validated
+    return _operation_hardware_validated(
+        model_id, firmware, "delete_hardware_validated", "delete_validated_firmwares"
     )
 
 
 def is_camera_hardware_validated(model_id, firmware):
     """Return True when camera operations are hardware-validated for model_id and firmware."""
-    profile = qualification_for_model_id(model_id)
-    return (
-        profile is not None
-        and type(firmware) is str
-        and firmware in profile.firmware_versions
-        and profile.camera_hardware_validated
+    return _operation_hardware_validated(
+        model_id, firmware, "camera_hardware_validated", "camera_validated_firmwares"
     )
 
 
 def is_discovery_hardware_validated(model_id, firmware):
     """Return True when LAN discovery is hardware-validated for model_id and firmware."""
-    profile = qualification_for_model_id(model_id)
-    return (
-        profile is not None
-        and type(firmware) is str
-        and firmware in profile.firmware_versions
-        and profile.discovery_hardware_validated
+    return _operation_hardware_validated(
+        model_id, firmware, "discovery_hardware_validated", "discovery_validated_firmwares"
+    )
+
+
+def is_light_hardware_validated(model_id, firmware):
+    """Return True when chamber light control is hardware-validated for model_id and firmware."""
+    return _operation_hardware_validated(
+        model_id, firmware, "light_hardware_validated", "light_validated_firmwares"
     )

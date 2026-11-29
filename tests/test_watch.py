@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 from kobra_lan.cli import main
 from kobra_lan.config import ProtocolError
-from kobra_lan.mqtt import MQTT, MQTTFailure, MQTTIOFailure, string
+from kobra_lan.mqtt import MQTT, MQTTClosed, MQTTFailure, MQTTIOFailure, string
 from kobra_lan.profiles import Registry
 from kobra_lan.watch import WatchProgress, observe
 from test_client import config
@@ -274,6 +274,11 @@ class WatchProgressTests(unittest.TestCase):
         self.assertEqual(result, {
             "outcome": "unknown", "reason": "job_disappeared",
             "phase": "preparing", "progress": 99, "current_layer": 100, "total_layers": 100,
+            "telemetry": {
+                "temp": temp_warm,
+                "fans": {"part_pct": None, "aux_pct": None},
+                "print_speed": {"mode": None, "label": None},
+            },
         })
         # Verify deduplication: 15 distinct progress states (temp jitter and zeroing kept same key).
         self.assertEqual(len(emitted), 15)
@@ -939,12 +944,14 @@ class WatchCliTests(unittest.TestCase):
         reports = [
             {"data": {
                 **INFO, "deviceId": "SyntheticDefault", "state": "busy",
+                "fan_speed_pct": 0, "aux_fan_speed_pct": 0, "print_speed_mode": 2,
                 "temp": {"curr_nozzle_temp": 140, "target_nozzle_temp": 140,
                          "curr_hotbed_temp": 60, "target_hotbed_temp": 60},
                 "project": {"state": "auto_leveling", "task_id": "-1", "filename": "sample.gcode"},
             }},
             {"data": {
                 **INFO, "deviceId": "SyntheticDefault", "state": "busy",
+                "fan_speed_pct": 80, "aux_fan_speed_pct": 40, "print_speed_mode": 3,
                 "temp": {"curr_nozzle_temp": 220, "target_nozzle_temp": 220,
                          "curr_hotbed_temp": 60, "target_hotbed_temp": 60},
                 "project": {"state": "printing", "task_id": "-1", "filename": "sample.gcode",
@@ -952,6 +959,7 @@ class WatchCliTests(unittest.TestCase):
             }},
             {"data": {
                 **INFO, "deviceId": "SyntheticDefault", "state": "busy",
+                "fan_speed_pct": 80, "aux_fan_speed_pct": 40, "print_speed_mode": 3,
                 "temp": {"curr_nozzle_temp": 221, "target_nozzle_temp": 220,
                          "curr_hotbed_temp": 60, "target_hotbed_temp": 60},
                 "project": {"state": "printing", "task_id": "-1", "filename": "sample.gcode",
@@ -959,6 +967,7 @@ class WatchCliTests(unittest.TestCase):
             }},
             {"data": {
                 **INFO, "deviceId": "SyntheticDefault", "state": "busy",
+                "fan_speed_pct": 100, "aux_fan_speed_pct": 0, "print_speed_mode": 2,
                 "temp": {"curr_nozzle_temp": 180, "target_nozzle_temp": 0,
                          "curr_hotbed_temp": 55, "target_hotbed_temp": 0},
                 "project": {"state": "stopping", "task_id": "-1", "filename": "sample.gcode",
@@ -979,9 +988,9 @@ class WatchCliTests(unittest.TestCase):
                     else:
                         lines = err_text.splitlines()
                         self.assertEqual(lines, [
-                            "preparing (auto_leveling) nozzle 140/140C bed 60/60C",
-                            "printing 50% layer 50/100 remaining 15m nozzle 220/220C bed 60/60C",
-                            "stopping 50% layer 50/100 nozzle 180/0C bed 55/0C",
+                            "preparing (auto_leveling) nozzle 140/140C bed 60/60C fan 0% speed standard",
+                            "printing 50% layer 50/100 remaining 15m nozzle 220/220C bed 60/60C fan 80% aux 40% speed sport",
+                            "stopping 50% layer 50/100 nozzle 180/0C bed 55/0C fan 100% speed standard",
                         ])
                     if mode:
                         self.assertEqual(len(rendered.splitlines()), 1)
@@ -993,6 +1002,19 @@ class WatchCliTests(unittest.TestCase):
                         self.assertEqual(envelope["result"]["progress"], 50)
                         self.assertEqual(envelope["result"]["current_layer"], 50)
                         self.assertEqual(envelope["result"]["total_layers"], 100)
+                        self.assertEqual(
+                            envelope["result"]["telemetry"],
+                            {
+                                "temp": {
+                                    "curr_nozzle_temp": 180,
+                                    "target_nozzle_temp": 0,
+                                    "curr_hotbed_temp": 55,
+                                    "target_hotbed_temp": 0,
+                                },
+                                "fans": {"part_pct": 100, "aux_pct": 0},
+                                "print_speed": {"mode": 2, "label": "standard"},
+                            },
+                        )
                         obs_id = envelope["result"]["observation_id"]
                         saved = json.loads((self.state_dir / "observations" / digest[:16] / f"{obs_id}.json").read_text())
                         self.assertEqual(saved["phase"], "stopping")
@@ -1002,3 +1024,49 @@ class WatchCliTests(unittest.TestCase):
                         self.assertIn("Reason: job_disappeared", rendered)
                         self.assertIn("Phase: stopping", rendered)
                         self.assertIn("Progress: 50", rendered)
+                        self.assertIn("Part pct: 100", rendered)
+                        self.assertIn("Label: standard", rendered)
+
+    def test_partial_results_preserve_sanitized_telemetry_on_deadline_disconnect_and_interrupt(self):
+        active_report = {
+            "data": {
+                **INFO, "deviceId": "SyntheticDefault", "state": "busy",
+                "fan_speed_pct": 75, "aux_fan_speed_pct": 25, "print_speed_mode": 1,
+                "temp": {"curr_nozzle_temp": 215, "target_nozzle_temp": 215,
+                         "curr_hotbed_temp": 60, "target_hotbed_temp": 60},
+                "project": {"state": "printing", "task_id": "-1", "filename": "sample.gcode",
+                            "progress": 33, "curr_layer": 33, "total_layers": 100, "remain_time": 20},
+            }
+        }
+        expected_telemetry = {
+            "temp": {"curr_nozzle_temp": 215, "target_nozzle_temp": 215,
+                     "curr_hotbed_temp": 60, "target_hotbed_temp": 60},
+            "fans": {"part_pct": 75, "aux_pct": 25},
+            "print_speed": {"mode": 1, "label": "quiet"},
+        }
+        # Deadline expiry preserves latest verified progress and sanitized telemetry (exit 0).
+        clock = [0.0]
+
+        def advance_sleep(seconds):
+            clock[0] += seconds
+
+        self.client.query.side_effect = [active_report]
+        with patch("kobra_lan.watch.time.monotonic", side_effect=lambda: clock[0]), \
+                patch("kobra_lan.watch.time.sleep", side_effect=advance_sleep):
+            rendered, _ = self.invoke(["--json", "print", "watch", "--timeout", "1", "--quiet"], 0, return_stderr=True)
+        envelope = json.loads(rendered)
+        self.assertTrue(envelope["ok"])
+        self.assertEqual(envelope["result"]["reason"], "deadline_expired")
+        self.assertEqual(envelope["result"]["telemetry"], expected_telemetry)
+
+        for label, second_effect, expected_exit in (
+            ("disconnect", MQTTClosed("status", "protocol_rejected", "closed"), 3),
+            ("interrupt", KeyboardInterrupt(), 130),
+        ):
+            with self.subTest(case=label):
+                self.client.query.side_effect = [active_report, second_effect]
+                rendered, _ = self.invoke(["--json", "print", "watch", "--quiet"], expected_exit, return_stderr=True)
+                envelope = json.loads(rendered)
+                self.assertFalse(envelope["ok"])
+                self.assertEqual(envelope["result"]["outcome"], "unknown")
+                self.assertEqual(envelope["result"]["telemetry"], expected_telemetry)

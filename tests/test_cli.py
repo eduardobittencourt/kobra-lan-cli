@@ -20,6 +20,7 @@ class CommandTreeTests(unittest.TestCase):
     def test_every_leaf_has_help_without_operations(self):
         leaves = [("printer", c) for c in ("discover", "pair", "list", "info", "use", "remove")]
         leaves += [("slots", "list")]
+        leaves += [("light", c) for c in ("status", "on", "off")]
         leaves += [("camera", c) for c in ("status", "snapshot", "pipe")]
         leaves += [("files", c) for c in ("list", "info", "upload", "delete")]
         leaves += [("gcode", "inspect"), ("print", "plan"), ("print", "start"), ("print", "watch"),
@@ -35,7 +36,7 @@ class CommandTreeTests(unittest.TestCase):
 
     def test_removed_commands_and_missing_groups_fail_before_access(self):
         for argv in (["file", "x"], ["upload", "x"], ["inspect", "x"], ["start", "x"],
-                     ["slots"], ["camera"], ["files"], ["printer"], ["gcode"], ["print"], ["jobs"],
+                     ["slots"], ["light"], ["camera"], ["files"], ["printer"], ["gcode"], ["print"], ["jobs"],
                      ["status", "--printer", "bench"], ["--print", "bench", "status"]):
             with self.subTest(argv=argv), patch("kobra_lan.cli.Registry") as registry:
                 with contextlib.redirect_stdout(io.StringIO()):
@@ -64,6 +65,10 @@ class CommandTreeTests(unittest.TestCase):
             (["files", "delete"], ("idle printer", "no active job", "local receipts and markers",
                                    "files list", "Do not resend blindly", "hardware_delete_validated: true", "--execute")),
             (["camera"], ("status", "snapshot", "pipe", "startCapture", "--no-start-capture")),
+            (["light"], ("status", "on", "off", "read-only", "reversible", "--execute")),
+            (["light", "status"], ("Read-only", "light/query", "hardware_light_validated: true")),
+            (["light", "on"], ("reversible", "Omits --execute", "hardware_light_validated: true")),
+            (["light", "off"], ("reversible", "Omits --execute", "hardware_light_validated: true")),
             (["camera", "status"], ("Read-only", "18088", "hardware_camera_validated: true")),
             (["camera", "snapshot"], ("--output PATH", "--timeout SECONDS", "--overwrite", "--no-start-capture", "ffmpeg")),
             (["camera", "pipe"], ("--timeout SECONDS", "--max-bytes BYTES", "--no-start-capture", "--json")),
@@ -149,7 +154,8 @@ class SafeArgumentTests(unittest.TestCase):
     def test_hostile_inputs_never_echo_or_open_access(self):
         import json
         secret = "https://example.test/?token=SYNTHETIC_PRIVATE\x1b[31m"
-        cases = [[secret], ["slots", secret], ["camera", secret], ["files", secret], ["printer", "pair"],
+        cases = [[secret], ["slots", secret], ["light", secret], ["light", "on", "--execute"],
+                 ["light", "status", secret], ["camera", secret], ["files", secret], ["printer", "pair"],
                  ["printer", "discover", "--timeout", "0"],
                  ["printer", "discover", "--timeout", "16"],
                  ["printer", "discover", "--timeout", secret],
@@ -599,6 +605,98 @@ class PrinterDiscoverCliTests(unittest.TestCase):
                     self.assertIs(report["result"]["hardware_start_validated"], validated)
                 else:
                     self.assertIn(expected_text, out.getvalue())
+
+    def test_light_commands_dispatch_and_render_in_text_and_json_modes(self):
+        import json
+        from kobra_lan.light import LightUncertain
+
+        status_result = {
+            "device_digest": "a" * 64,
+            "model": "Anycubic Kobra X",
+            "firmware": "2.0.2.2",
+            "printer_state": "free",
+            "light_present": True,
+            "light_state": "off",
+            "brightness": 0,
+            "light_type": 3,
+            "experimental": True,
+            "hardware_light_validated": False,
+        }
+        on_result = {
+            "action": "on",
+            "wire_action": "control",
+            "device_digest": "a" * 64,
+            "model": "Anycubic Kobra X",
+            "firmware": "2.0.2.2",
+            "printer_state": "busy",
+            "light_present": True,
+            "light_state": "on",
+            "brightness": 100,
+            "light_type": 3,
+            "status": "light_observed_on",
+            "experimental": True,
+            "hardware_light_validated": False,
+            "before": {"state": "off", "brightness": 0, "light_type": 3},
+            "ack": {"code": 0, "msgid": "mid-1"},
+            "after": {"state": "on", "brightness": 100, "light_type": 3},
+        }
+        uncertain = {**on_result, "status": "light_uncertain_no_retry"}
+
+        for mode in ([], ["--json"]):
+            out, err = io.StringIO(), io.StringIO()
+            with patch("kobra_lan.cli.Registry") as registry, \
+                    patch("kobra_lan.cli.light_status", return_value=status_result) as status_fn, \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                registry.return_value.access.return_value.__enter__.return_value = (object(), {})
+                self.assertEqual(main([*mode, "light", "status"]), 0)
+            status_fn.assert_called_once()
+            self.assertEqual(err.getvalue(), "")
+            if mode:
+                report = json.loads(out.getvalue())
+                self.assertTrue(report["ok"])
+                self.assertEqual(report["result"]["light_state"], "off")
+                self.assertFalse(report["result"]["hardware_light_validated"])
+            else:
+                self.assertIn("Light state: off", out.getvalue())
+                self.assertIn("Hardware light validated: no", out.getvalue())
+
+        cases = (
+            (["light", "on"], on_result, None, 0, None, "light_observed_on"),
+            (["light", "off"], {**on_result, "action": "off", "status": "light_already_off", "light_state": "off"},
+             None, 0, None, "light_already_off"),
+            (["light", "on"], None, LightUncertain(uncertain, exit_code=3), 3, "operation_failed",
+             "light_uncertain_no_retry"),
+            (["light", "on"], None, LightUncertain({**uncertain, "status": "light_rejected"}, exit_code=2), 2,
+             "validation_failed", "light_rejected"),
+            (["light", "off"], None, LightUncertain(uncertain, exit_code=130), 130, "interrupted",
+             "light_uncertain_no_retry"),
+        )
+        for argv, ret, exc, expected_exit, expected_code, expected_status in cases:
+            for mode in ([], ["--json"]):
+                with self.subTest(argv=argv, mode=mode, expected_status=expected_status):
+                    out, err = io.StringIO(), io.StringIO()
+                    with patch("kobra_lan.cli.Registry") as registry, \
+                            patch("kobra_lan.cli.set_light", return_value=ret, side_effect=exc) as set_fn, \
+                            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        registry.return_value.access.return_value.__enter__.return_value = (object(), {})
+                        self.assertEqual(main([*mode, *argv]), expected_exit)
+                    set_fn.assert_called_once()
+                    self.assertEqual(err.getvalue(), "")
+                    if mode:
+                        report = json.loads(out.getvalue())
+                        self.assertEqual(report["ok"], expected_exit == 0)
+                        if expected_code is not None:
+                            self.assertEqual(report["error"]["code"], expected_code)
+                        self.assertEqual(report["result"]["status"], expected_status)
+                    else:
+                        self.assertIn(expected_status, out.getvalue())
+
+        # Bare `light` gives contextual guidance without touching Registry.
+        out = io.StringIO()
+        with patch("kobra_lan.cli.Registry") as registry, contextlib.redirect_stdout(out):
+            self.assertEqual(main(["light"]), 2)
+        registry.assert_not_called()
+        self.assertIn("choose status, on, or off", out.getvalue())
 
 
 class NamedOnlySetupTests(unittest.TestCase):

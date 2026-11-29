@@ -4,7 +4,7 @@ import re
 
 def check_completion(completion, shell):
     assert all(word in completion for word in ("kobra-lan", "discover", "interface",
-                                               "slots", "camera", "snapshot", "pipe", "output",
+                                               "slots", "light", "camera", "snapshot", "pipe", "output",
                                                "overwrite", "max-bytes", "no-start-capture",
                                                "watch", "timeout", "pause", "resume", "cancel",
                                                "execute", "filename", "jobs", "observation", "limit"))
@@ -12,6 +12,9 @@ def check_completion(completion, shell):
     assert "printer discover:--timeout" in completion
     assert "printer discover:--interface" in completion
     assert "slots:list" in completion
+    assert "light:status" in completion
+    assert "light:on" in completion
+    assert "light:off" in completion
     assert "camera:status" in completion
     assert "camera:snapshot" in completion
     assert "camera:pipe" in completion

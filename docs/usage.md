@@ -30,7 +30,7 @@ The output envelope does not change private receipt or registry schemas.
 | `validation_failed` | 2 | Selection, trust, protocol, qualification or reviewed-content refusal |
 | `operation_failed` | 3 | Configuration, dependency, I/O or network failure; may retain local partial outcome |
 | `diagnostic_failed` | 2 or 3 | Failed ordered doctor checks; exit 3 takes precedence |
-| `interrupted` | 130 | User interrupted `printer discover`, `print watch`, `camera pipe`, or a lifecycle control or deletion after publish |
+| `interrupted` | 130 | User interrupted `printer discover`, `print watch`, `camera pipe`, or a chamber light toggle, lifecycle control, or deletion after publish |
 
 Every result also includes a `qualification` string with the narrow model/firmware and experimental-start boundary. The `result` payloads retain these command-specific fields. Consumers should
 allow additional safe fields and inspect outcome flags rather than infer success
@@ -45,8 +45,10 @@ from a filename or network acknowledgement.
 | `printer use` | `name`, `default` |
 | `printer remove` | `name`, `registration_removed`, `deleted_files`, `preserved_files`, cleanup outcome |
 | `doctor` | Inner `version: 1`, safe `target`, ordered `checks`, `healthy` |
-| `status` | `identity`, sanitized `info`, nullable `print`, `last_print` |
-| `slots list` | `device_digest`, `model`, `firmware`, `printer_state`, onboard box summary (`box_id: -1`, `box_kind: "onboard"`, `slot_count: 4`, `loaded_count`), and ordered `slots` (`slot`, `ams_index`, `status`, `status_label`, `available_for_start`, nullable `material_type`, `color_rgb`, `color_hex`) |
+| `status` | `identity`, sanitized `info`, `fans` (`part_pct`, `aux_pct`), `print_speed` (`mode`, `label`), best-effort `light` (`present`, `state`, `brightness`, `light_type`), best-effort `peripherals` (`camera_present`, `multi_color_box_present`, `usb_disk_present`), nullable `print` (including validated `remain_time`, `print_time`, `supplies_usage`), and `last_print` |
+| `slots list` | `device_digest`, `model`, `firmware`, `printer_state`, onboard box summary (`box_id: -1`, `box_kind: "onboard"`, `slot_count: 4`, `loaded_count`, nullable `loaded_slot`, nullable `box_status`), and ordered `slots` (`slot`, `ams_index`, `status`, `status_label`, `available_for_start`, nullable `material_type`, `color_rgb`, `color_hex`, `remaining_pct`, `weight_g`, `sku`) |
+| `light status` | `device_digest`, `model`, `firmware`, `printer_state`, `light_present`, `light_state` (`"on"`, `"off"`, `"unknown"`), nullable `brightness` (`0..100`), nullable `light_type`, `experimental: true`, `hardware_light_validated` |
+| `light on\|off` | `action`, `wire_action` (`"control"`), `device_digest`, `model`, `firmware`, `printer_state`, `light_present`, `light_state`, nullable `brightness`, nullable `light_type`, `status` (`light_observed_on\|off`, `light_already_on\|off`, `light_acknowledged_unconfirmed`, `light_rejected`, or `light_uncertain_no_retry`), `experimental: true`, `hardware_light_validated`, `before`, `ack`, and `after` when available |
 | `camera status` | `device_digest`, `model`, `firmware`, `printer_state`, `camera_present`, nullable `timelapse_supported`, `stream_url_announced`, nullable `stream_protocol`, nullable `stream_port`, `experimental: true`, `hardware_camera_validated` (never includes stream URLs or tokens) |
 | `camera snapshot` | `output_path`, `format` (`"jpeg"` or `"png"`), `bytes`, `sha256`, `width`, `height`, `capture_mode` (`"direct"` or `"start_capture"`), `start_capture_used`, `stop_capture_sent`, `experimental: true`, `hardware_camera_validated` |
 | `camera pipe` | Raw binary HTTP-FLV bytes on stdout (`--json` rejected with exit 2); stderr-only diagnostics; exits 0 on EOF, limit, or broken pipe, and 130 on interrupt |
@@ -57,7 +59,7 @@ from a filename or network acknowledgement.
 | `files delete` | `filename`, `device_digest`, model/firmware, `status`, `dry_run: false`, `experimental: true`, `hardware_delete_validated: true`, `local_state`, sanitized `before`/`before_listing`, `ack`/`report`, and `after`/`after_listing` when available |
 | `print plan` | `file_sha256`, `device_digest`, model/firmware, canonical `payload`, `plan_sha256`, `slot_mapping`, `multicolor`, qualification flags, latest local `attempt_id` and `start_status` when available, and `previous_attempt_id` for a reprint review |
 | `print start` | Plan fields, `dry_run: false`, local `attempt_id`, `previous_attempt_id` for a reprint, status/ack/observation evidence and `receipt_path`; an uncertain error may return a subset of that evidence |
-| `print watch` | `outcome`, `reason`, verified `phase`, `progress` (percent), `current_layer`, `total_layers` when available, plus `observation_recorded` and `observation_id` when an active job was observed |
+| `print watch` | `outcome`, `reason`, verified `phase`, `progress` (percent), `current_layer`, `total_layers` when available, latest sanitized `telemetry` summary (`temp`, `fans`, `print_speed`) when observed, plus `observation_recorded` and `observation_id` when an active job was observed |
 | `print pause\|resume\|cancel` | `action`, `wire_action`, `device_digest`, model/firmware, `status` (`control_observed_*`, `control_acknowledged_not_confirmed`, or `control_uncertain_no_retry`), `dry_run: false`, `experimental: true`, `hardware_control_validated: true`, `taskid`, optional `expected_filename`, sanitized `before`/`before_project`, `ack`, `after`, and `project` (subset retained on uncertain failure) |
 | `jobs list` | `device_digest`, `kind`, `limit`, `total_count`, `returned_count`, `incomplete_count`, `truncated`, newest-first `jobs` summaries, and local-only `coverage` metadata |
 | `jobs info` | Detailed start attempt (chain links, hashes, `slot_mapping`, preparation settings, `start_status`, `terminal_outcome: "unknown"`, `reprint_eligibility`, `upload_provenance`, `issues`, `unattributed_matching_observations`), saved watch observation, or `unreadable-<storage-key>` record, plus `coverage` metadata |
@@ -87,10 +89,12 @@ without writing local state or modifying device state, verifies a fresh `info`
 report for Kobra X model 20030 / firmware 2.0.2.2 (succeeding whether the
 printer is idle or actively printing), and queries `multiColorBox / getInfo`.
 It reports the onboard four-slot box (`box_id: -1`, `box_kind: "onboard"`,
-`slot_count: 4`, `loaded_count`) and four `slots` ordered by `ams_index` `0..3`
+`slot_count: 4`, `loaded_count`, nullable `loaded_slot` `1..4` or `null` when
+unloaded, nullable `box_status`) and four `slots` ordered by `ams_index` `0..3`
 (`slot` `1..4`) with raw integer `status`, `status_label` (`loaded`, `empty`,
 or `other`), `available_for_start`, and nullable `material_type`, `color_rgb`,
-and `color_hex`. Raw unknown telemetry fields, URLs, and credentials are
+`color_hex`, `remaining_pct` (`0..100`), `weight_g`, and sanitized `sku`. Raw
+unknown telemetry fields, URLs, and credentials are
 excluded. External ACE or multi-box topologies (`id != -1` or box count other
 than 1) and unqualified firmware fail with exit 2 (`validation_failed`).
 
@@ -105,6 +109,47 @@ non-contiguous `paint_index` values and mixed materials), `filament_count`,
 G-codes omitting `; paint_info =` remain inspectable and uploadable via
 `files upload`. For start planning, use the declared paint indices and tool
 indices.
+
+## Inspect and control the chamber light
+
+```sh
+kobra-lan light status
+kobra-lan --json --printer bench light status
+kobra-lan --printer bench light on
+kobra-lan --printer bench light off
+```
+
+- **`light status`** is strictly read-only: it opens one pinned authenticated
+  MQTT session without mutating printer or local state, verifies fresh
+  qualification for Kobra X model 20030 / firmware 2.0.2.2 (idle or printing),
+  queries `light / query`, and reports `light_present`, `light_state` (`"on"`,
+  `"off"`, or `"unknown"`), validated `brightness` (`0..100`), `light_type`
+  (`3` for the chamber LED), `experimental: true`, and centralized
+  `hardware_light_validated`.
+- **`light on` and `light off`** are reversible, non-destructive chamber LED
+  controls and therefore omit `--execute` (reserving `--execute` for destructive
+  or print-affecting commands such as `files upload|delete` and
+  `print start|pause|resume|cancel`). They work whether the printer is idle or
+  actively printing while still enforcing:
+  - Shared per-device locking (`.device.lock`) under `--state-dir`, preserving
+    all existing profiles, upload/start receipts, attempt markers, and watch
+    observations.
+  - Fresh Kobra X model 20030 / firmware 2.0.2.2 qualification and pre-flight
+    `light / query` inspection over one pinned MQTT session. If the chamber LED
+    is already in the requested state, the command exits 0 with
+    `light_already_on` or `light_already_off` and publishes nothing.
+  - At most one non-replaying MQTT `light / control` publish (`type: 3`,
+    `status: 1|0`, `brightness: 100|0`), correlated ACK validation (`code == 0`),
+    and bounded post-ACK `light / query` confirmation (up to 5 polls at 1-second
+    intervals) reporting `light_observed_on` / `light_observed_off` (exit 0) or
+    `light_acknowledged_unconfirmed` (exit 0) without retrying.
+  - Rejection (`code != 0`, exit 2 `validation_failed`) or post-publish
+    transport failure/interrupt (exit 3 `operation_failed` / exit 130
+    `interrupted`) returns safe partial evidence and never resends
+    automatically. Live `light on`/`off` transitions and optical `camera
+    snapshot` confirmation were verified on Kobra X model `20030` / firmware
+    `2.0.2.8` on 2026-11-28 (`hardware_light_validated: true` on `2.0.2.8`,
+    `false` on `2.0.2.2`).
 
 ## Inspect and capture camera video
 
@@ -431,12 +476,17 @@ and defaults to 86400. It includes connection setup, polls and closing the sessi
 
 While observing an active job, watch emits concise, deduplicated, sanitized
 progress updates to `stderr` whenever the observed phase, state, progress
-percentage, layer counters, or remaining time changes. These `stderr` lines
-include only validated scalar fields (normalized phase, ASCII state, progress,
-layer counters, optional remaining time, and safe nozzle/bed temperatures) and
-never emit filenames, URLs, credentials, raw fields, or terminal controls. Pass
-`--quiet` to suppress live `stderr` updates. `no_active_job` and pre-observation
-failures emit nothing to `stderr`.
+percentage, layer counters, remaining time, fan speed, or print speed mode
+changes. These `stderr` lines include only validated scalar fields (normalized
+phase, ASCII state, progress, layer counters, optional remaining time, safe
+nozzle/bed temperatures, part fan percentage, non-zero auxiliary fan percentage,
+and print speed mode label) and never emit filenames, URLs, credentials, raw
+fields, or terminal controls. Pass `--quiet` to suppress live `stderr` updates.
+`no_active_job` and pre-observation failures emit nothing to `stderr`. The final
+(and partial) `stdout` result also includes a sanitized `telemetry` summary
+(`temp`, `fans`, `print_speed`) when observed during the job, while persisted
+observation files under `<state-dir>/observations/<device>/` remain
+backward-compatible with `jobs list|info`.
 
 The command sends one final summary to `stdout` (text or single-line `--json`).
 Exit 0 means the observer returned a result. The outcome `no_active_job`
@@ -565,7 +615,7 @@ the same `printer_id` and `--state-dir` see identical local history.
 - Upload is currently qualified only for model 20030 / firmware 2.0.2.2, Next-generated G-code, and the Kobra X profile. It requires an idle printer with no active project.
 - Hashing and multipart construction use the same bytes in memory. No G-code translation, `print=true` flag, or HTTP redirects.
 - Exclusive reservations are persisted with fsync in `~/.local/share/kobra-lan/uploads/`. Upload receipts and markers are keyed by file SHA-256 under `<device-prefix>/`, while every start attempt (both root starts and reprints) is keyed by its deterministic `attempt_id` under `starts/<device-prefix>/<attempt_id>.attempt` and `<attempt_id>.json` without modifying earlier attempts. Each predecessor can be consumed at most once across processes and restarts.
-- Mutating device commands (`files upload`, `files delete`, `print start`, and `print pause|resume|cancel`) sharing a device state directory hold a single private shared per-device lease (`.device.lock`) from before printer access until post-action observation ends. A concurrent contender fails before printer access, including for different hashes, operations, or profile names. After an ambiguous response, inspect status/files/receipts and preserve all markers. Different state directories, older binaries and other clients do not share this lease.
+- Mutating device commands (`light on|off`, `files upload`, `files delete`, `print start`, and `print pause|resume|cancel`) sharing a device state directory hold a single private shared per-device lease (`.device.lock`) from before printer access until post-action observation ends. A concurrent contender fails before printer access, including for different hashes, operations, or profile names. After an ambiguous response, inspect status/files/receipts and preserve all markers. Different state directories, older binaries and other clients do not share this lease.
 - Uploads keep listing, reservation, POST and verification inside that device lease.
   The lock file is retained; closing its descriptor releases the lease.
   State paths are walked without following symlinks; an existing device directory
@@ -749,10 +799,34 @@ empty `stderr`, reported the live Kobra X with `port: 18910`, `model_id: 20030`,
 `ctrl_type: "lan"`, normalized lowercase `mac`, `qualified_model: true`,
 `firmware_verified: false`, `unauthenticated: true`, and
 `hardware_discovery_validated: true`, leaked zero raw `LOCATION` URLs or `cn`
-cloud binding codes, and performed zero writes to profiles or state. Static
-inspection also confirmed that stock LAN clients never invoke `accountDeleteUrl`
-on printer deletion (local-only removal) and handle `/ctrl` error `code 19002`
-as the printer's LAN client connection limit.
+cloud binding codes, and performed zero writes to profiles or state. Static inspection also confirmed that stock LAN clients never invoke
+`accountDeleteUrl` on printer deletion (local-only removal) and handle `/ctrl`
+error `code 19002` as the printer's LAN client connection limit.
+
+Live firmware `2.0.2.8`, chamber light control, and enriched telemetry
+verification on 2026-11-28 ran against Kobra X model `20030` reporting firmware
+`2.0.2.8` (idle) using an isolated `0700` `--state-dir` for LED writes:
+- Read-only checks passed with exit `0` and zero leakage: `doctor` (all 8 stages
+  passed, `healthy: true`), `status` (`fans`, `print_speed`, `light`,
+  `peripherals`, `info`, `identity`, `last_print`), `slots list` (4 loaded
+  slots, `loaded_slot: null`, `box_status: 1`, `remaining_pct: 100`,
+  `weight_g: 1000`, `sku: null`), `light status`, `camera status`, `camera pipe
+  --max-bytes 65536 --no-start-capture` (`65536` bytes valid `FLV` direct),
+  `camera snapshot --no-start-capture` (`1280×720` JPEG direct), `files list`,
+  and idle `print watch --timeout 5` (`no_active_job`).
+- Reversible chamber LED control passed end to end: `light on` received
+  correlated `light / control` ACK (`code: 0`) and confirmed `light_observed_on`
+  (`brightness: 100`), repeated `light on` returned `light_already_on` without
+  publishing, a direct `camera snapshot --no-start-capture` jumped from `6,547`
+  bytes (dark) to `36,766` bytes (LED-illuminated `1280×720` JPEG), `light off`
+  confirmed `light_observed_off` (`brightness: 0`), and repeated `light off`
+  returned `light_already_off` without publishing while touching only
+  `.device.lock` in the isolated state directory.
+- Consequently, `hardware_light_validated` is `true` on `2.0.2.8` (`false` on
+  `2.0.2.2`), `hardware_camera_validated` is `true` on both `2.0.2.2` and
+  `2.0.2.8`, while `hardware_start_validated`, `hardware_control_validated`,
+  `hardware_delete_validated`, and `hardware_discovery_validated` remain `false`
+  on `2.0.2.8` until observed live on that firmware.
 
 ## Saved target selection
 
@@ -781,7 +855,7 @@ TCP success proves only that a port accepts connections, not protocol support.
 TLS pins are compared before MQTT credentials. One authenticated session requests
 only a fresh correlated `info` report. A busy/printing target can pass.
 Compatibility requires the fresh MQTT report to identify `Anycubic Kobra X`,
-firmware `2.0.2.2` and a valid state. As in pairing, `deviceId`, `modelId` and
+qualified firmware (`2.0.2.2` or `2.0.2.8`) and a valid state. As in pairing, `deviceId`, `modelId` and
 `modeId` are optional in this report; every supplied identifier must match the
 selected configuration. Every omitted optional identifier is named without failing:
 target trust still requires the saved TLS pin and successful MQTT authentication.

@@ -11,7 +11,7 @@ import uuid
 from .cli_output import safe_text
 from .config import ProtocolError
 from .mqtt import MQTT, MQTTClosed, MQTTFailure, MQTTIOFailure, TASKID_RE
-from .printer import payload_data
+from .printer import payload_data, sanitize_fans, sanitize_print_speed, sanitize_temp
 from .profiles import open_directory
 from .qualification import info_compatibility_issue
 from .upload import atomic_json_at
@@ -97,7 +97,7 @@ def _safe_temp(value):
     return None
 
 
-def _format_progress_line(last, state, remain_time, temp):
+def _format_progress_line(last, state, remain_time, temp, *, fans=None, print_speed=None):
     parts = [last["phase"]]
     if (isinstance(state, str) and state != last["phase"]
             and len(state) <= 80 and state.isascii() and state.isidentifier()):
@@ -119,6 +119,17 @@ def _format_progress_line(last, state, remain_time, temp):
         target_bed = _safe_temp(temp.get("target_hotbed_temp"))
         if curr_bed is not None and target_bed is not None:
             parts.append(f"bed {curr_bed}/{target_bed}C")
+    if isinstance(fans, dict):
+        part_pct = fans.get("part_pct")
+        aux_pct = fans.get("aux_pct")
+        if type(part_pct) is int and 0 <= part_pct <= 100:
+            parts.append(f"fan {part_pct}%")
+        if type(aux_pct) is int and 0 < aux_pct <= 100:
+            parts.append(f"aux {aux_pct}%")
+    if isinstance(print_speed, dict):
+        label = print_speed.get("label")
+        if isinstance(label, str) and label and label.isascii() and label.isidentifier():
+            parts.append(f"speed {label}")
     return safe_text(" ".join(parts))
 
 
@@ -150,6 +161,7 @@ class WatchProgress:
         self.max_progress = None
         self.max_layer = None
         self.observed_total_layers = None
+        self.last_telemetry = None
         self._on_progress = on_progress
         self._last_progress_key = None
 
@@ -157,7 +169,10 @@ class WatchProgress:
         self.device_digest = hashlib.sha256(config.printer_id.encode()).hexdigest()
 
     def result(self, outcome, reason):
-        return {"outcome": outcome, "reason": reason, **(self.last or {})}
+        out = {"outcome": outcome, "reason": reason, **(self.last or {})}
+        if self.last_telemetry is not None:
+            out["telemetry"] = self.last_telemetry
+        return out
 
     def partial(self, reason):
         if self.last is not None:
@@ -203,10 +218,33 @@ class WatchProgress:
         if total is not None and self.observed_total_layers is None:
             self.observed_total_layers = total
 
+    def _record_telemetry(self, info):
+        temp = sanitize_temp(info.get("temp"))
+        fans = sanitize_fans(info)
+        print_speed = sanitize_print_speed(info)
+        if not temp and fans["part_pct"] is None and fans["aux_pct"] is None and print_speed["mode"] is None:
+            return
+        prev = self.last_telemetry or {
+            "temp": {},
+            "fans": {"part_pct": None, "aux_pct": None},
+            "print_speed": {"mode": None, "label": None},
+        }
+        self.last_telemetry = {
+            "temp": temp if temp else prev["temp"],
+            "fans": {
+                "part_pct": fans["part_pct"] if fans["part_pct"] is not None else prev["fans"]["part_pct"],
+                "aux_pct": fans["aux_pct"] if fans["aux_pct"] is not None else prev["fans"]["aux_pct"],
+            },
+            "print_speed": print_speed if print_speed["mode"] is not None else prev["print_speed"],
+        }
+
     def _emit_progress(self, info, project, state):
         if self._on_progress is None or self.last is None:
             return
         remain_time = _safe_remain_time(project)
+        fans = sanitize_fans(info)
+        print_speed = sanitize_print_speed(info)
+        aux_key = fans["aux_pct"] if (fans["aux_pct"] is not None and fans["aux_pct"] > 0) else None
         key = (
             self.last["phase"],
             state,
@@ -214,11 +252,23 @@ class WatchProgress:
             self.last.get("current_layer"),
             self.last.get("total_layers"),
             remain_time,
+            fans["part_pct"],
+            aux_key,
+            print_speed["label"],
         )
         if key == self._last_progress_key:
             return
         self._last_progress_key = key
-        self._on_progress(_format_progress_line(self.last, state, remain_time, info.get("temp")))
+        self._on_progress(
+            _format_progress_line(
+                self.last,
+                state,
+                remain_time,
+                info.get("temp"),
+                fans=fans,
+                print_speed=print_speed,
+            )
+        )
 
     def _counter_regression(self, progress, current, total, *, allow_zero_progress=False):
         if total is not None and self.observed_total_layers is not None and total != self.observed_total_layers:
@@ -315,6 +365,7 @@ class WatchProgress:
             self.initial_filename = project_filename(project)
             self.initial_task_id = project_task_id(project)
             self.initial_last_project = last_project_baseline(info.get("last_project"))
+            self._record_telemetry(info)
             self._emit_progress(info, project, state)
             return None
 
@@ -357,6 +408,7 @@ class WatchProgress:
             stop = self.result("unknown", "active_job_unverified")
         if stop is not None:
             return stop
+        self._record_telemetry(info)
         self._emit_progress(info, project, state)
         return None
 

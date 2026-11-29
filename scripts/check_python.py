@@ -23,8 +23,8 @@ SYNTHETIC_HOSTILE_URL = "https://example.test/?token=SYNTHETIC_PRIVATE"
 
 MODULES = {f"kobra_lan/{name}.py" for name in
            ("__init__", "camera", "cli", "cli_output", "completions", "config", "control", "delete_file", "discovery",
-            "filaments", "jobs", "mqtt", "printer", "qualification", "start", "upload", "provisioning", "pairing",
-            "profiles", "diagnostics", "watch")}
+            "filaments", "jobs", "light", "mqtt", "printer", "qualification", "start", "upload", "provisioning",
+            "pairing", "profiles", "diagnostics", "watch")}
 DOCS = {
     "README.md", "LICENSE", "NOTICE.md", "CHANGELOG.md", "ROADMAP.md", "CONTRIBUTING.md",
     "AGENTS.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "docs/README.md", "docs/compatibility.md", "docs/pairing.md",
@@ -157,6 +157,15 @@ def main():
     slots_list_help = subprocess.check_output([str(command), "slots", "list", "--help"],
                                               cwd=outside, env=probe_env, text=True)
     assert "onboard" in slots_list_help.lower()
+    light_help = subprocess.check_output([str(command), "light", "--help"],
+                                         cwd=outside, env=probe_env, text=True)
+    assert all(word in light_help for word in ("status", "on", "off"))
+    for action in ("status", "on", "off"):
+        light_action_help = subprocess.check_output([str(command), "light", action, "--help"],
+                                                    cwd=outside, env=probe_env, text=True)
+        assert "hardware_light_validated" in light_action_help
+    bare_light = subprocess.run([str(command), "light"], cwd=outside, env=probe_env, text=True, capture_output=True)
+    assert bare_light.returncode == 2 and not bare_light.stderr and "status, on, or off" in bare_light.stdout
     camera_help = subprocess.check_output([str(command), "camera", "--help"],
                                           cwd=outside, env=probe_env, text=True)
     assert all(word in camera_help for word in ("status", "snapshot", "pipe"))

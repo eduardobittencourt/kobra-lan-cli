@@ -501,5 +501,141 @@ class MQTTQueryFreshnessTests(unittest.TestCase):
         self.assertEqual(res["data"]["state"], "accepted_boundary")
 
 
+class MQTTLightTests(unittest.TestCase):
+    def setUp(self):
+        self.client = MQTT(config())
+        self.client.sock = Mock()
+
+    def publish(self, topic, data, *, qos=0, retained=False):
+        pid = b"\x00\x0b" if qos else b""
+        header = 0x30 | (qos << 1) | retained
+        return header, string(topic) + pid + json.dumps(data).encode()
+
+    def test_query_allows_light_query_and_rejects_light_mutations(self):
+        def receive():
+            request = sent_publish_payload(self.client.sock)
+            yield self.publish("root/response", {"msgid": request["msgid"], "code": 0})
+            yield self.publish(
+                "root/light/report",
+                {
+                    "type": "light",
+                    "action": "query",
+                    "code": 200,
+                    "msgid": "printer-light-id",
+                    "timestamp": request["timestamp"],
+                    "data": {"lights": [{"type": 3, "status": 0, "brightness": 0}]},
+                },
+            )
+
+        packets = receive()
+        with patch.object(self.client, "receive", side_effect=lambda _: next(packets)):
+            result = self.client.query("light", "query", require_fresh=True)
+        request = sent_publish_payload(self.client.sock)
+        self.assertEqual(request["type"], "light")
+        self.assertEqual(request["action"], "query")
+        self.assertEqual(result["data"]["lights"][0]["type"], 3)
+
+        self.client.sock.reset_mock()
+        for action in ("control", "update", "set", "on", "off"):
+            with self.subTest(action=action), self.assertRaises(ProtocolError):
+                self.client.query("light", action)
+        self.client.sock.sendall.assert_not_called()
+
+    def test_set_light_once_rejects_invalid_arguments_before_publish(self):
+        invalid_calls = (
+            (2, 100, 3),
+            (-1, 0, 3),
+            (True, 100, 3),
+            (False, 0, 3),
+            ("1", 100, 3),
+            (1, -1, 3),
+            (1, 101, 3),
+            (1, True, 3),
+            (1, "100", 3),
+            (1, 100, 0),
+            (1, 100, 17),
+            (1, 100, True),
+            (1, 100, "3"),
+        )
+        for status, brightness, light_type in invalid_calls:
+            with self.subTest(status=status, brightness=brightness, light_type=light_type):
+                with self.assertRaises(ProtocolError):
+                    self.client.set_light_once(status, brightness, light_type=light_type)
+        self.client.sock.sendall.assert_not_called()
+
+    def test_set_light_once_publishes_control_payload_and_accepts_qos0_and_qos1_acks(self):
+        cfg = self.client.config
+        expected_topic = f"{BASE}/slicer/printer/{cfg.type_id}/{cfg.printer_id}/light"
+        for status, brightness, qos in ((1, 100, 0), (0, 0, 1)):
+            with self.subTest(status=status, brightness=brightness, qos=qos):
+                self.client.sock.reset_mock()
+                packets = []
+
+                def receive(_deadline):
+                    if not packets:
+                        payload = sent_publish_payload(self.client.sock)
+                        self.assertEqual(payload["type"], "light")
+                        self.assertEqual(payload["action"], "control")
+                        self.assertEqual(
+                            payload["data"],
+                            {"type": 3, "status": status, "brightness": brightness},
+                        )
+                        raw = self.client.sock.sendall.call_args_list[0].args[0]
+                        self.assertIn(string(expected_topic), raw)
+                        mid = payload["msgid"]
+                        # Non-publish, retained ACK, non-response topic, and mismatched msgid are ignored.
+                        packets.append((0xD0, b""))
+                        packets.append(self.publish("root/response", {"code": 9, "msgid": mid}, retained=True))
+                        packets.append(self.publish("root/light/report", {"code": 200, "msgid": mid}))
+                        packets.append(self.publish("root/response", {"code": 0, "msgid": "other"}))
+                        packets.append(self.publish("root/response", {"code": 0, "msgid": mid}, qos=qos))
+                    return packets.pop(0)
+
+                with patch.object(self.client, "receive", side_effect=receive):
+                    ack = self.client.set_light_once(status, brightness)
+                self.assertEqual(ack, {"code": 0, "msgid": sent_publish_payload(self.client.sock)["msgid"]})
+                sent = [call.args[0] for call in self.client.sock.sendall.call_args_list]
+                if qos == 1:
+                    self.assertEqual(len(sent), 2)
+                    self.assertEqual(sent[1], packet(0x40, b"\x00\x0b"))
+                else:
+                    self.assertEqual(len(sent), 1)
+
+    def test_set_light_once_rejects_nonzero_or_boolean_codes_without_republishing(self):
+        for bad_code in (1, -1, 500, None, False, "0"):
+            with self.subTest(code=bad_code):
+                self.client.sock.reset_mock()
+
+                def receive(_deadline):
+                    mid = sent_publish_payload(self.client.sock)["msgid"]
+                    return self.publish("root/response", {"code": bad_code, "msgid": mid})
+
+                with patch.object(self.client, "receive", side_effect=receive):
+                    with self.assertRaisesRegex(ProtocolError, "rejected"):
+                        self.client.set_light_once(1, 100)
+                self.assertEqual(self.client.sock.sendall.call_count, 1)
+
+    def test_set_light_once_never_republishes_on_timeout_close_or_malformed_packets(self):
+        cases = (
+            ("timeout", MQTTFailure("light", "timeout", "MQTT response timeout (command was not retried)", 3), MQTTFailure),
+            ("socket_timeout", TimeoutError(), TimeoutError),
+            ("closed", MQTTClosed("light", "protocol_rejected", "MQTT connection closed"), MQTTClosed),
+            ("truncated_publish", (0x30, b"\x00"), ProtocolError),
+            ("malformed_response_json", (0x30, string("root/response") + b"not-json"), ProtocolError),
+            ("non_dict_response_json", (0x30, string("root/response") + b"[]"), ProtocolError),
+        )
+        for name, outcome, expected_exc in cases:
+            with self.subTest(case=name):
+                self.client.sock.reset_mock()
+                if isinstance(outcome, BaseException):
+                    patcher = patch.object(self.client, "receive", side_effect=outcome)
+                else:
+                    patcher = patch.object(self.client, "receive", return_value=outcome)
+                with patcher:
+                    with self.assertRaises(expected_exc):
+                        self.client.set_light_once(0, 0)
+                self.assertEqual(self.client.sock.sendall.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

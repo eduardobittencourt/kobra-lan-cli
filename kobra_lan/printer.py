@@ -1,8 +1,33 @@
 import http.client
 import json
+import math
 
+from .cli_output import safe_text
 from .config import ProtocolError
-from .mqtt import MQTT, TASKID_RE
+from .mqtt import MQTT, MQTTClosed, MQTTFailure, MQTTIOFailure, TASKID_RE
+
+PRINT_SPEED_LABELS = {
+    1: "quiet",
+    2: "standard",
+    3: "sport",
+}
+TEMP_KEYS = (
+    "curr_nozzle_temp",
+    "target_nozzle_temp",
+    "curr_hotbed_temp",
+    "target_hotbed_temp",
+)
+UNAVAILABLE_LIGHT = {
+    "present": None,
+    "state": "unknown",
+    "brightness": None,
+    "light_type": None,
+}
+UNAVAILABLE_PERIPHERALS = {
+    "camera_present": None,
+    "multi_color_box_present": None,
+    "usb_disk_present": None,
+}
 
 
 def public_info(config):
@@ -29,29 +54,154 @@ def payload_data(report):
     return data
 
 
+def _valid_int_range(value, low, high):
+    return type(value) is int and low <= value <= high
+
+
+def _valid_non_negative_number(value, maximum):
+    if type(value) is int:
+        return 0 <= value <= maximum
+    return type(value) is float and math.isfinite(value) and 0.0 <= value <= float(maximum)
+
+
+def sanitize_temp(temp):
+    """Extract allowlisted validated temperature scalars from a firmware temp mapping."""
+    if not isinstance(temp, dict):
+        return {}
+    result = {}
+    for key in TEMP_KEYS:
+        value = temp.get(key)
+        if (type(value) is int and -50 <= value <= 500) or (
+            type(value) is float and math.isfinite(value) and -50.0 <= value <= 500.0
+        ):
+            result[key] = value
+    return result
+
+
+def sanitize_fans(info):
+    """Extract validated part and auxiliary fan percentages (0..100) from MQTT info."""
+    if not isinstance(info, dict):
+        return {"part_pct": None, "aux_pct": None}
+    part = info.get("fan_speed_pct")
+    aux = info.get("aux_fan_speed_pct")
+    return {
+        "part_pct": part if _valid_int_range(part, 0, 100) else None,
+        "aux_pct": aux if _valid_int_range(aux, 0, 100) else None,
+    }
+
+
+def sanitize_print_speed(info):
+    """Extract validated print_speed_mode and conservative human label from MQTT info."""
+    if not isinstance(info, dict):
+        return {"mode": None, "label": None}
+    mode = info.get("print_speed_mode")
+    if not _valid_int_range(mode, 0, 100):
+        return {"mode": None, "label": None}
+    return {"mode": mode, "label": PRINT_SPEED_LABELS.get(mode, "other")}
+
+
+def sanitize_peripherals(data):
+    """Extract allowlisted peripheral presence booleans, excluding raw paths and unknown fields."""
+    if not isinstance(data, dict):
+        return dict(UNAVAILABLE_PERIPHERALS)
+
+    def _flag(key):
+        value = data.get(key)
+        return (value == 1) if (type(value) is int and value in (0, 1)) else None
+
+    return {
+        "camera_present": _flag("camera"),
+        "multi_color_box_present": _flag("multiColorBox"),
+        "usb_disk_present": _flag("udisk"),
+    }
+
+
 def sanitized(data):
     # URLs, credentials, certificates and raw unknown fields never reach stdout.
-    keys = ["printerName", "version", "modelId", "modeId", "state", "temp", "filename",
-            "print_state", "progress", "curr_layer", "total_layers", "taskid", "task_id", "print_status", "model"]
+    if not isinstance(data, dict):
+        return {}
+    keys = [
+        "printerName", "version", "modelId", "modeId", "state", "temp", "filename",
+        "print_state", "progress", "curr_layer", "total_layers",
+        "remain_time", "print_time", "supplies_usage",
+        "taskid", "task_id", "print_status", "model",
+    ]
     result = {}
     for k in keys:
         if k not in data:
             continue
         value = data[k]
-        if k in ("taskid", "task_id") and (not isinstance(value, str) or TASKID_RE.fullmatch(value) is None):
-            continue
-        result[k] = value
+        if k in ("taskid", "task_id"):
+            if not isinstance(value, str) or TASKID_RE.fullmatch(value) is None:
+                continue
+            result[k] = value
+        elif k == "temp":
+            if isinstance(value, dict):
+                result[k] = sanitize_temp(value)
+        elif k == "progress":
+            if _valid_int_range(value, 0, 100):
+                result[k] = value
+        elif k in ("curr_layer", "total_layers", "remain_time", "print_time"):
+            if _valid_int_range(value, 0, 1_000_000):
+                result[k] = value
+        elif k == "supplies_usage":
+            if _valid_non_negative_number(value, 10_000_000):
+                result[k] = value
+        elif k in ("modelId", "modeId"):
+            if type(value) is int:
+                result[k] = value
+            elif isinstance(value, str):
+                result[k] = safe_text(value)
+        elif k == "print_status":
+            if type(value) is int:
+                result[k] = value
+            elif isinstance(value, str):
+                result[k] = safe_text(value)
+        elif isinstance(value, str):
+            result[k] = safe_text(value)
     return result
+
+
+def _transport_broken(error):
+    return isinstance(error, (MQTTClosed, MQTTIOFailure, OSError)) or (
+        isinstance(error, MQTTFailure) and error.code == "timeout"
+    )
+
+
+def _query_optional_telemetry(client):
+    """Best-effort read-only light and peripheral queries over an already-open MQTT session."""
+    from .light import parse_light_report
+
+    light = dict(UNAVAILABLE_LIGHT)
+    peripherals = dict(UNAVAILABLE_PERIPHERALS)
+    try:
+        light = parse_light_report(payload_data(client.query("light", "query")))
+    except (ProtocolError, OSError) as error:
+        if _transport_broken(error):
+            return light, peripherals
+    try:
+        peripherals = sanitize_peripherals(payload_data(client.query("peripherie", "query")))
+    except (ProtocolError, OSError):
+        pass
+    return light, peripherals
 
 
 def snapshot(config):
     with MQTT(config) as client:
         info = payload_data(client.query("info"))
         # Idle firmware ACKs print/query without a report; info is authoritative.
+        light, peripherals = _query_optional_telemetry(client)
         project = info.get("project")
-        return {"identity": public_info(config), "info": sanitized(info),
-                "print": sanitized(project) if isinstance(project, dict) else None,
-                "last_print": sanitized(info.get("last_project") or {})}
+        return {
+            "identity": public_info(config),
+            "info": sanitized(info),
+            "fans": sanitize_fans(info),
+            "print_speed": sanitize_print_speed(info),
+            "light": light,
+            "peripherals": peripherals,
+            "print": sanitized(project) if isinstance(project, dict) else None,
+            "last_print": sanitized(info.get("last_project") or {}),
+        }
 
 
 def file_details(client, filename):

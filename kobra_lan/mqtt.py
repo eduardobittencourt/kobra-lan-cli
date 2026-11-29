@@ -203,7 +203,7 @@ class MQTT:
     @staticmethod
     def _validate_query_args(kind, action, max_backward_skew_ms, min_timestamp):
         allowed = {("info", "query"), ("print", "query"), ("status", "query"),
-                   ("peripherie", "query"), ("multiColorBox", "getInfo"),
+                   ("peripherie", "query"), ("light", "query"), ("multiColorBox", "getInfo"),
                    ("file", "fileDetails"), ("file", "listLocal")}
         if (kind, action) not in allowed:
             raise ProtocolError("Unqualified MQTT command")
@@ -525,3 +525,53 @@ class MQTT:
     def stop_video_capture_once(self):
         """Send one video/stopCapture request and wait for ACK and pushStopped."""
         return self._video_capture_once("stopCapture", "pushStopped")
+
+    def set_light_once(self, status, brightness, *, light_type=3):
+        """One MQTT chamber light publish, one correlated ACK wait; never reconnect/replay.
+
+        Uses the Kobra X FW 2.0.2.2 light/control wire action. ACK means accepted by the
+        broker/device, not proof of physical LED state transition.
+        """
+        if type(status) is not int or status not in (0, 1):
+            raise ProtocolError("Invalid light status value")
+        if type(brightness) is not int or not (0 <= brightness <= 100):
+            raise ProtocolError("Invalid light brightness value")
+        if type(light_type) is not int or not (1 <= light_type <= 16):
+            raise ProtocolError("Invalid light type value")
+        self.begin_stage("light")
+        msgid = str(uuid.uuid4())
+        message = {
+            "type": "light",
+            "action": "control",
+            "msgid": msgid,
+            "timestamp": int(time.time() * 1000),
+            "data": {
+                "type": light_type,
+                "status": status,
+                "brightness": brightness,
+            },
+        }
+        topic = f"{BASE}/slicer/printer/{self.config.type_id}/{self.config.printer_id}/light"
+        self.sock.settimeout(self.remaining())
+        self.sock.sendall(packet(0x30, string(topic) + json.dumps(message, separators=(",", ":")).encode()))
+        deadline = self.stage_deadline
+        while True:
+            header, body = self.receive(deadline)
+            if header >> 4 != 3:
+                continue
+            response_topic, data = self._publish_fields(header, body)
+            if header & 1:
+                continue
+            if not response_topic.endswith(RESPONSE_SUFFIX):
+                continue
+            try:
+                response = json.loads(data)
+            except (ValueError, UnicodeDecodeError, RecursionError):
+                raise ProtocolError("Malformed MQTT light response") from None
+            if not isinstance(response, dict):
+                raise ProtocolError("Malformed MQTT light response")
+            if response.get("msgid") == msgid:
+                code = response.get("code")
+                if type(code) is not int or code != 0:
+                    raise ProtocolError("Light control was rejected; do not retry automatically")
+                return {"code": 0, "msgid": msgid}

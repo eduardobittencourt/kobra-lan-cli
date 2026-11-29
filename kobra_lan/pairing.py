@@ -16,7 +16,7 @@ from .config import Config, ProtocolError
 from .mqtt import MQTT
 from .printer import payload_data
 from .profiles import open_directory
-from .qualification import KOBRA_X, QUALIFIED_FIRMWARE, info_compatibility_issue
+from .qualification import QUALIFICATION_SUMMARY, info_compatibility_issue
 
 CANDIDATE_FILE = "candidate.json"
 
@@ -59,7 +59,7 @@ def verify_status(config):
         if info_compatibility_issue(config.type_id, config.printer_id, {**info, "state": "free"}) is None:
             raise ProtocolError("Status qualification: missing or invalid printer state")
         raise ProtocolError(
-            f"Status qualification: only matching model {KOBRA_X.model_id} / firmware {QUALIFIED_FIRMWARE} is qualified"
+            f"Status qualification: only matching {QUALIFICATION_SUMMARY} is qualified"
         )
     return {"firmware": info["version"], "state": info["state"]}
 

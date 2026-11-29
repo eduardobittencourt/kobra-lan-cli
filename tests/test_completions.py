@@ -47,6 +47,9 @@ class CompletionTests(unittest.TestCase):
             self.assertIn('printer discover:--timeout', script)
             self.assertIn('printer discover:--interface', script)
             self.assertIn('files:delete', script)
+            self.assertIn('light:status', script)
+            self.assertIn('light:on', script)
+            self.assertIn('light:off', script)
             self.assertIn('camera:status', script)
             self.assertIn('camera:snapshot', script)
             self.assertIn('camera:pipe', script)
@@ -116,6 +119,10 @@ COMP_WORDS=(kobra-lan sl); COMP_CWORD=1
 _kobra_lan; printf 'root:%s\\n' "${COMPREPLY[@]}"
 COMP_WORDS=(kobra-lan slots ''); COMP_CWORD=2
 _kobra_lan; printf 'slots:%s\\n' "${COMPREPLY[@]}"
+COMP_WORDS=(kobra-lan li); COMP_CWORD=1
+_kobra_lan; printf 'root:%s\\n' "${COMPREPLY[@]}"
+COMP_WORDS=(kobra-lan light ''); COMP_CWORD=2
+_kobra_lan; printf 'light:%s\\n' "${COMPREPLY[@]}"
 COMP_WORDS=(kobra-lan cam); COMP_CWORD=1
 _kobra_lan; printf 'root:%s\\n' "${COMPREPLY[@]}"
 COMP_WORDS=(kobra-lan camera ''); COMP_CWORD=2
@@ -164,7 +171,8 @@ _kobra_lan; printf '%s\\n' "${COMPREPLY[@]}"
         self.assertEqual(process.stderr, '')
         for expected in ('list', 'info', 'upload', 'on', 'off', 'watch', '--timeout', '--quiet', '--json', 'pyproject.toml',
                          'printer:discover', 'printer-discover:--interface', 'printer-discover:--timeout',
-                         'root:slots', 'slots:list', 'root:camera', 'camera:status', 'camera:snapshot', 'camera:pipe',
+                         'root:slots', 'slots:list', 'root:light', 'light:status', 'light:on', 'light:off',
+                         'root:camera', 'camera:status', 'camera:snapshot', 'camera:pipe',
                          'camera-snap:--output', 'camera-snap:--no-start-capture', 'camera-snap-file:pyproject.toml',
                          'camera-pipe:--max-bytes', 'files:delete', 'files delete:--execute',
                          'plan:--reprint-from', 'start:--reprint-from',
@@ -265,6 +273,12 @@ end
 for item in (complete -C 'kobra-lan slots ')
   printf 'slots:%s\\n' $item
 end
+for item in (complete -C 'kobra-lan li')
+  printf 'root:%s\\n' $item
+end
+for item in (complete -C 'kobra-lan light ')
+  printf 'light:%s\\n' $item
+end
 for item in (complete -C 'kobra-lan cam')
   printf 'root:%s\\n' $item
 end
@@ -305,7 +319,8 @@ complete -C 'kobra-lan --j'
         self.assertEqual(process.stderr, '')
         for expected in ('list', 'info', 'upload', 'on', 'off', 'watch', '--timeout', '--quiet', '--json',
                          'printer:discover', 'printer-discover:--interface', 'printer-discover:--timeout',
-                         'root:slots', 'slots:list', 'root:camera', 'camera:status', 'camera:snapshot', 'camera:pipe',
+                         'root:slots', 'slots:list', 'root:light', 'light:status', 'light:on', 'light:off',
+                         'root:camera', 'camera:status', 'camera:snapshot', 'camera:pipe',
                          'camera-snap:--no-start-capture', 'camera-pipe:--max-bytes',
                          'files:delete', 'files delete:--execute',
                          'plan:--reprint-from', 'start:--reprint-from',
@@ -338,6 +353,10 @@ words=(kobra-lan sl); CURRENT=2
 for candidate in $(_kobra_lan); do print -r -- "root:$candidate"; done
 words=(kobra-lan slots ''); CURRENT=3
 for candidate in $(_kobra_lan); do print -r -- "slots:$candidate"; done
+words=(kobra-lan li); CURRENT=2
+for candidate in $(_kobra_lan); do print -r -- "root:$candidate"; done
+words=(kobra-lan light ''); CURRENT=3
+for candidate in $(_kobra_lan); do print -r -- "light:$candidate"; done
 words=(kobra-lan cam); CURRENT=2
 for candidate in $(_kobra_lan); do print -r -- "root:$candidate"; done
 words=(kobra-lan camera ''); CURRENT=3
@@ -380,7 +399,8 @@ _kobra_lan
         self.assertEqual(process.stderr, '')
         for expected in ('list', 'info', 'upload', 'on', 'off', 'watch', '--timeout', '--quiet', '--json',
                          'printer:discover', 'printer-discover:--interface', 'printer-discover:--timeout',
-                         'root:slots', 'slots:list', 'root:camera', 'camera:status', 'camera:snapshot', 'camera:pipe',
+                         'root:slots', 'slots:list', 'root:light', 'light:status', 'light:on', 'light:off',
+                         'root:camera', 'camera:status', 'camera:snapshot', 'camera:pipe',
                          'camera-snap:--no-start-capture', 'camera-pipe:--max-bytes',
                          'files:delete', 'files delete:--execute',
                          'plan:--reprint-from', 'start:--reprint-from',
