@@ -175,12 +175,12 @@ def _query_optional_telemetry(client):
     light = dict(UNAVAILABLE_LIGHT)
     peripherals = dict(UNAVAILABLE_PERIPHERALS)
     try:
-        light = parse_light_report(payload_data(client.query("light", "query")))
+        light = parse_light_report(payload_data(client.query("light")))
     except (ProtocolError, OSError) as error:
         if _transport_broken(error):
             return light, peripherals
     try:
-        peripherals = sanitize_peripherals(payload_data(client.query("peripherie", "query")))
+        peripherals = sanitize_peripherals(payload_data(client.query("peripherie")))
     except (ProtocolError, OSError):
         pass
     return light, peripherals
