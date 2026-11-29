@@ -230,7 +230,7 @@ class WatchProgress:
             "print_speed": {"mode": None, "label": None},
         }
         self.last_telemetry = {
-            "temp": temp if temp else prev["temp"],
+            "temp": {**prev["temp"], **temp} if temp else prev["temp"],
             "fans": {
                 "part_pct": fans["part_pct"] if fans["part_pct"] is not None else prev["fans"]["part_pct"],
                 "aux_pct": fans["aux_pct"] if fans["aux_pct"] is not None else prev["fans"]["aux_pct"],

@@ -1070,3 +1070,35 @@ class WatchCliTests(unittest.TestCase):
                 self.assertFalse(envelope["ok"])
                 self.assertEqual(envelope["result"]["outcome"], "unknown")
                 self.assertEqual(envelope["result"]["telemetry"], expected_telemetry)
+
+    def test_partial_temperature_report_merges_into_latest_telemetry(self):
+        progress = WatchProgress()
+        first = {
+            **PRINTING,
+            "temp": {
+                "curr_nozzle_temp": 220,
+                "target_nozzle_temp": 220,
+                "curr_hotbed_temp": 60,
+                "target_hotbed_temp": 60,
+            },
+        }
+        second = {
+            **PRINTING,
+            "temp": {
+                "curr_nozzle_temp": 218,
+                "target_nozzle_temp": 0,
+            },
+            "project": {**PRINTING["project"], "progress": 15, "curr_layer": 12},
+        }
+        self.assertIsNone(progress.update(first))
+        self.assertIsNone(progress.update(second))
+        partial = progress.partial("deadline_expired")
+        self.assertEqual(
+            partial["telemetry"]["temp"],
+            {
+                "curr_nozzle_temp": 218,
+                "target_nozzle_temp": 0,
+                "curr_hotbed_temp": 60,
+                "target_hotbed_temp": 60,
+            },
+        )

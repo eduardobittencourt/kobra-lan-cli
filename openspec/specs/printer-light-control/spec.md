@@ -7,11 +7,11 @@ Provide direct, bounded, sanitized inspection and reversible on/off control of t
 ## Requirements
 
 ### Requirement: Read-only chamber light status inspection
-`light status` SHALL open at most one pinned authenticated MQTT session without mutating printer or local state. It SHALL verify fresh Kobra X `20030` / firmware `2.0.2.2` qualification (idle or busy), query `light / query`, and emit one sanitized result with `light_present`, `light_state` (`"on"`, `"off"`, `"unknown"`), `brightness`, `light_type`, `experimental: true`, and `hardware_light_validated`, excluding raw fields, URLs, and credentials.
+`light status` SHALL open at most one pinned authenticated MQTT session without mutating printer or local state. It SHALL verify fresh qualification against the centralized Kobra X `20030` qualified firmware set (`2.0.2.2`, `2.0.2.8`; idle or busy), query `light / query`, and emit one sanitized result with `light_present`, `light_state` (`"on"`, `"off"`, `"unknown"`), `brightness`, `light_type`, `experimental: true`, and per-firmware `hardware_light_validated` (`true` on `2.0.2.8`, `false` on `2.0.2.2`), excluding raw fields, URLs, and credentials.
 
 #### Scenario: Inspect chamber light on a qualified idle or printing printer
-- **WHEN** `light status` targets a qualified Kobra X (`Anycubic Kobra X`, firmware `2.0.2.2`) that is idle or actively printing and responds to `light / query` with a chamber light entry (`type: 3`, `status: 0` or `1`, integer `brightness` in `0..100`)
-- **THEN** the CLI exits 0, reports `light_present: true`, `light_state: "off"` or `"on"`, the validated integer `brightness` and `light_type`, `experimental: true`, and centralized `hardware_light_validated` in text or root `--json` format, and performs zero state writes
+- **WHEN** `light status` targets a qualified Kobra X (`Anycubic Kobra X`, firmware `2.0.2.2` or `2.0.2.8`) that is idle or actively printing and responds to `light / query` with a chamber light entry (`type: 3`, `status: 0` or `1`, integer `brightness` in `0..100`)
+- **THEN** the CLI exits 0, reports `light_present: true`, `light_state: "off"` or `"on"`, the validated integer `brightness` and `light_type`, `experimental: true`, and centralized per-firmware `hardware_light_validated` (`true` on `2.0.2.8`, `false` on `2.0.2.2`) in text or root `--json` format, and performs zero state writes
 
 #### Scenario: Empty or missing light entry reported cleanly
 - **WHEN** `light / query` returns an empty `lights` array on a qualified printer

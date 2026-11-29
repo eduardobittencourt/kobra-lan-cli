@@ -13,7 +13,7 @@ from pathlib import Path
 import time
 
 from .config import ProtocolError
-from .mqtt import MQTT, MQTTClosed, mqtt_failure_exit_code
+from .mqtt import MQTT, MQTTClosed, MQTTFailure, mqtt_failure_exit_code
 from .printer import payload_data
 from .qualification import info_compatibility_issue, is_light_hardware_validated
 from .upload import device_lock, ensure_directory_bound
@@ -189,10 +189,10 @@ def set_light(config, target_state, state_dir):
                 message="Chamber light control interrupted after publish; inspect light status before taking further action and never resend blindly",
             ) from None
         except Exception as error:
-            exit_code = mqtt_failure_exit_code(error)
-            if isinstance(error, ProtocolError) and exit_code == 2 and "ack" not in result:
+            if isinstance(error, MQTTFailure) and error.code == "light_rejected" and "ack" not in result:
                 result["status"] = "light_rejected"
                 raise LightUncertain(result, exit_code=2, message=str(error)) from None
             result["status"] = "light_uncertain_no_retry"
+            exit_code = 3 if "ack" not in result else mqtt_failure_exit_code(error)
             raise LightUncertain(result, exit_code=exit_code) from None
         return result

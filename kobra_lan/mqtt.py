@@ -573,5 +573,10 @@ class MQTT:
             if response.get("msgid") == msgid:
                 code = response.get("code")
                 if type(code) is not int or code != 0:
-                    raise ProtocolError("Light control was rejected; do not retry automatically")
+                    raise MQTTFailure(
+                        "light",
+                        "light_rejected",
+                        "Light control was rejected; do not retry automatically",
+                        exit_code=2,
+                    )
                 return {"code": 0, "msgid": msgid}

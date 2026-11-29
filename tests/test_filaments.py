@@ -250,6 +250,22 @@ class ParseOnboardBoxTests(unittest.TestCase):
                 out = parse_onboard_box([{**boxes[0], "loaded_slot": bad_loaded}])
                 self.assertIsNone(out["loaded_slot"])
 
+        # Leading/trailing control characters in SKU are rejected before strip, while ordinary spaces are trimmed.
+        sku_box = [{
+            "id": -1,
+            "slots": [
+                {"index": 0, "status": 5, "type": "PLA", "color": [1, 2, 3], "sku": "\nAC-PLA-WHT\r"},
+                {"index": 1, "status": 5, "type": "PLA", "color": [1, 2, 3], "sku": "\tAC-PLA-BLK"},
+                {"index": 2, "status": 5, "type": "PLA", "color": [1, 2, 3], "sku": "  AC-PLA-GRN  "},
+                {"index": 3, "status": 0, "type": "", "color": [], "sku": "   "},
+            ],
+        }]
+        sku_result = parse_onboard_box(sku_box)
+        self.assertIsNone(sku_result["slots"][0]["sku"])
+        self.assertIsNone(sku_result["slots"][1]["sku"])
+        self.assertEqual(sku_result["slots"][2]["sku"], "AC-PLA-GRN")
+        self.assertIsNone(sku_result["slots"][3]["sku"])
+
     def test_loaded_slot_with_incomplete_color_or_url_material_is_not_start_available(self):
         boxes = [{
             "id": -1,

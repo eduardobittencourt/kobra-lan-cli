@@ -53,7 +53,7 @@ def main():
         def __init__(self, config): self.config = config
         def __enter__(self): return self
         def __exit__(self,*args): pass
-        def query(self, kind, action='query'):
+        def query(self, kind, action='query', data=None, **options):
             """Permit only read-only status queries in the installed-command probe."""
             assert (kind, action) in {('info', 'query'), ('light', 'query'), ('peripherie', 'query')}
             if kind == 'info':

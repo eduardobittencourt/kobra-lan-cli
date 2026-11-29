@@ -230,8 +230,12 @@ class PrinterTelemetryTests(unittest.TestCase):
         self.assertNotIn("supplies_usage", cleaned)
         self.assertNotIn("task_id", cleaned)
         self.assertNotIn("unknown_secret", cleaned)
-        self.assertNotIn("SECRET_TOKEN", cleaned["filename"])
-        self.assertNotIn("\x1b", cleaned["filename"])
+        self.assertNotIn("filename", cleaned)
+        for path_name in ("/data/private/jobs/sample.gcode", "C:\\private\\sample.gcode", "../escape.gcode"):
+            with self.subTest(path_name=path_name):
+                self.assertNotIn("filename", sanitized({"filename": path_name}))
+        self.assertEqual(sanitized({"filename": "sample.gcode"})["filename"], "sample.gcode")
+        self.assertEqual(sanitized({"filename": ""})["filename"], "")
 
     def test_status_cli_renders_enriched_telemetry_equivalently_in_text_and_json(self):
         self.client.query.side_effect = [

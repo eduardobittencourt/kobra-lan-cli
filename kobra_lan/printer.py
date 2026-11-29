@@ -116,6 +116,23 @@ def sanitize_peripherals(data):
     }
 
 
+def _sanitize_telemetry_filename(value):
+    if not isinstance(value, str):
+        return None
+    if value == "":
+        return ""
+    if (
+        len(value) > 255
+        or not value.isprintable()
+        or value in (".", "..")
+        or any(ch in value for ch in "/\\:?#")
+        or "://" in value
+        or "-----BEGIN" in value
+    ):
+        return None
+    return value
+
+
 def sanitized(data):
     # URLs, credentials, certificates and raw unknown fields never reach stdout.
     if not isinstance(data, dict):
@@ -135,6 +152,10 @@ def sanitized(data):
             if not isinstance(value, str) or TASKID_RE.fullmatch(value) is None:
                 continue
             result[k] = value
+        elif k == "filename":
+            cleaned_name = _sanitize_telemetry_filename(value)
+            if cleaned_name is not None:
+                result[k] = cleaned_name
         elif k == "temp":
             if isinstance(value, dict):
                 result[k] = sanitize_temp(value)

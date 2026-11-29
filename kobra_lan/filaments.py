@@ -154,14 +154,12 @@ def _parse_slot_color(raw_color):
 
 
 def _sanitize_slot_sku(raw_sku):
-    if not isinstance(raw_sku, str):
+    if not isinstance(raw_sku, str) or not raw_sku.isascii() or not raw_sku.isprintable():
         return None
     candidate = raw_sku.strip()
     if (
         not candidate
         or len(candidate) > 80
-        or not candidate.isascii()
-        or not candidate.isprintable()
         or "://" in candidate
         or "-----BEGIN" in candidate
     ):

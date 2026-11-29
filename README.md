@@ -44,11 +44,12 @@ cd kobra-lan-cli
 ./kobra-lan status
 ./kobra-lan slots list
 ./kobra-lan light status
-./kobra-lan light on
-./kobra-lan light off
 ./kobra-lan camera status
 ./kobra-lan files list
 ./kobra-lan files info agent-model.gcode
+# Reversible chamber light control (omits --execute; still enforces qualification and .device.lock):
+./kobra-lan light on
+./kobra-lan light off
 # Capture a single camera frame (requires optional external ffmpeg) or pipe raw FLV:
 ./kobra-lan camera snapshot --output /tmp/bed.jpg
 ./kobra-lan camera pipe --max-bytes 65536 > /tmp/sample.flv

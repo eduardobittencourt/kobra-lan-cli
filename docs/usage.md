@@ -121,11 +121,11 @@ kobra-lan --printer bench light off
 
 - **`light status`** is strictly read-only: it opens one pinned authenticated
   MQTT session without mutating printer or local state, verifies fresh
-  qualification for Kobra X model 20030 / firmware 2.0.2.2 (idle or printing),
-  queries `light / query`, and reports `light_present`, `light_state` (`"on"`,
-  `"off"`, or `"unknown"`), validated `brightness` (`0..100`), `light_type`
-  (`3` for the chamber LED), `experimental: true`, and centralized
-  `hardware_light_validated`.
+  qualification for Kobra X model 20030 / firmware 2.0.2.2 or 2.0.2.8 (idle or
+  printing), queries `light / query`, and reports `light_present`, `light_state`
+  (`"on"`, `"off"`, or `"unknown"`), validated `brightness` (`0..100`),
+  `light_type` (`3` for the chamber LED), `experimental: true`, and centralized
+  `hardware_light_validated` (`true` on `2.0.2.8`, `false` on `2.0.2.2`).
 - **`light on` and `light off`** are reversible, non-destructive chamber LED
   controls and therefore omit `--execute` (reserving `--execute` for destructive
   or print-affecting commands such as `files upload|delete` and
@@ -134,9 +134,9 @@ kobra-lan --printer bench light off
   - Shared per-device locking (`.device.lock`) under `--state-dir`, preserving
     all existing profiles, upload/start receipts, attempt markers, and watch
     observations.
-  - Fresh Kobra X model 20030 / firmware 2.0.2.2 qualification and pre-flight
-    `light / query` inspection over one pinned MQTT session. If the chamber LED
-    is already in the requested state, the command exits 0 with
+  - Fresh Kobra X model 20030 / firmware 2.0.2.2 or 2.0.2.8 qualification and
+    pre-flight `light / query` inspection over one pinned MQTT session. If the
+    chamber LED is already in the requested state, the command exits 0 with
     `light_already_on` or `light_already_off` and publishes nothing.
   - At most one non-replaying MQTT `light / control` publish (`type: 3`,
     `status: 1|0`, `brightness: 100|0`), correlated ACK validation (`code == 0`),
@@ -867,7 +867,7 @@ fallback, additional query or trust update is performed.
 Each network stage has at most 12 seconds and all network work shares a
 60-second monotonic deadline. No reconnect, provisioning request, HTTP request,
 trust update or state write occurs. Compatibility requires matching Kobra X
-model 20030 / firmware 2.0.2.2 identity; a healthy connection does not expand
+model 20030 / firmware 2.0.2.2 or 2.0.2.8 identity; a healthy connection does not expand
 hardware qualification or authorize a physical operation.
 
 The JSON `ok` envelope contains `result` even on failure: schema `version: 1`,

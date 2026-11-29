@@ -190,24 +190,24 @@ def slot_map_entry(value):
     )
 
 
+def _hardware_validation_summary(predicate):
+    validated = [fw for fw in sorted(KOBRA_X.firmware_versions) if predicate(KOBRA_X.model_id, fw)]
+    unvalidated = [fw for fw in sorted(KOBRA_X.firmware_versions) if not predicate(KOBRA_X.model_id, fw)]
+    if validated and not unvalidated:
+        return "true"
+    if not validated:
+        return "false"
+    return f"true on {', '.join(validated)}; false on {', '.join(unvalidated)}"
+
+
 def build_parser():
     """Build the canonical command metadata without opening access or state."""
     slot_count = onboard_topology().slot_count
-    discovery_validated = "true" if any(
-        is_discovery_hardware_validated(KOBRA_X.model_id, fw) for fw in KOBRA_X.firmware_versions
-    ) else "false"
-    light_validated = "true" if any(
-        is_light_hardware_validated(KOBRA_X.model_id, fw) for fw in KOBRA_X.firmware_versions
-    ) else "false"
-    camera_validated = "true" if any(
-        is_camera_hardware_validated(KOBRA_X.model_id, fw) for fw in KOBRA_X.firmware_versions
-    ) else "false"
-    control_validated = "true" if any(
-        is_control_hardware_validated(KOBRA_X.model_id, fw) for fw in KOBRA_X.firmware_versions
-    ) else "false"
-    delete_validated = "true" if any(
-        is_delete_hardware_validated(KOBRA_X.model_id, fw) for fw in KOBRA_X.firmware_versions
-    ) else "false"
+    discovery_validated = _hardware_validation_summary(is_discovery_hardware_validated)
+    light_validated = _hardware_validation_summary(is_light_hardware_validated)
+    camera_validated = _hardware_validation_summary(is_camera_hardware_validated)
+    control_validated = _hardware_validation_summary(is_control_hardware_validated)
+    delete_validated = _hardware_validation_summary(is_delete_hardware_validated)
     parser = Parser(prog="kobra-lan", description="Direct Kobra X LAN client; global options precede commands")
     parser.add_argument("--json", action="store_true", help="Version-1 machine result; place before command")
     parser.add_argument("--version", action="version", version=__version__)

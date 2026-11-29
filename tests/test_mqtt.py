@@ -611,8 +611,10 @@ class MQTTLightTests(unittest.TestCase):
                     return self.publish("root/response", {"code": bad_code, "msgid": mid})
 
                 with patch.object(self.client, "receive", side_effect=receive):
-                    with self.assertRaisesRegex(ProtocolError, "rejected"):
+                    with self.assertRaisesRegex(MQTTFailure, "rejected") as caught:
                         self.client.set_light_once(1, 100)
+                self.assertEqual(caught.exception.code, "light_rejected")
+                self.assertEqual(caught.exception.exit_code, 2)
                 self.assertEqual(self.client.sock.sendall.call_count, 1)
 
     def test_set_light_once_never_republishes_on_timeout_close_or_malformed_packets(self):

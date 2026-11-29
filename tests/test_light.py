@@ -241,7 +241,8 @@ class SetLightTests(unittest.TestCase):
 
     def test_rejection_timeout_disconnect_and_interrupt_raise_typed_uncertainty_without_retry(self):
         cases = (
-            ("rejected_ack", ProtocolError("Light control was rejected; do not retry automatically"), None, 2, "light_rejected"),
+            ("rejected_ack", MQTTFailure("light", "light_rejected", "Light control was rejected; do not retry automatically", 2), None, 2, "light_rejected"),
+            ("malformed_ack_json", ProtocolError("Malformed MQTT light response"), None, 3, "light_uncertain_no_retry"),
             ("timeout_on_ack", MQTTFailure("light", "timeout", "MQTT response timeout", 3), None, 3, "light_uncertain_no_retry"),
             ("closed_on_ack", MQTTClosed("light", "protocol_rejected", "MQTT connection closed"), None, 3, "light_uncertain_no_retry"),
             ("interrupt_on_ack", KeyboardInterrupt(), None, 130, "light_uncertain_no_retry"),
