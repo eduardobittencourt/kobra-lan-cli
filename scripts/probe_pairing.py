@@ -53,10 +53,14 @@ def main():
         def __init__(self, config): self.config = config
         def __enter__(self): return self
         def __exit__(self,*args): pass
-        def query(self,kind):
-            """Permit only the read-only info query in the installed-command probe."""
-            assert kind=='info'
-            return {'code':200,'data':info}
+        def query(self, kind, action='query', data=None, **options):
+            """Permit only read-only status queries in the installed-command probe."""
+            assert (kind, action) in {('info', 'query'), ('light', 'query'), ('peripherie', 'query')}
+            if kind == 'info':
+                return {'code': 200, 'data': info}
+            if kind == 'light':
+                return {'code': 200, 'data': {'lights': [{'type': 3, 'status': 0, 'brightness': 0}]}}
+            return {'code': 200, 'data': {'camera': 1, 'multiColorBox': 1, 'udisk': 0}}
     def invoke(argv):
         """Capture one installed command and reject failure, stderr or leaked synthetic credentials."""
         stdout,stderr = io.StringIO(),io.StringIO()

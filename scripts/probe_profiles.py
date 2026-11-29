@@ -18,7 +18,7 @@ def main():
     args = parser.parse_args()
     import kobra_lan
     from kobra_lan.mqtt import MQTTFailure
-    from kobra_lan.pairing import QUALIFIED_FIRMWARE
+    from kobra_lan.qualification import QUALIFIED_FIRMWARE
     from kobra_lan.provisioning import Bundle
     assert {'site-packages','dist-packages'} & set(Path(kobra_lan.__file__).resolve().parts)
     pin = 'a'*64

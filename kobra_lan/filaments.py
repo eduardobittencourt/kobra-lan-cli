@@ -153,6 +153,20 @@ def _parse_slot_color(raw_color):
         return None, None
 
 
+def _sanitize_slot_sku(raw_sku):
+    if not isinstance(raw_sku, str) or not raw_sku.isascii() or not raw_sku.isprintable():
+        return None
+    candidate = raw_sku.strip()
+    if (
+        not candidate
+        or len(candidate) > 80
+        or "://" in candidate
+        or "-----BEGIN" in candidate
+    ):
+        return None
+    return candidate
+
+
 def _parse_onboard_slot(ams_index, raw):
     status = raw.get("status")
     if type(status) is not int:
@@ -160,6 +174,10 @@ def _parse_onboard_slot(ams_index, raw):
     status_label = STATUS_LABELS.get(status, "other")
     material_type = _sanitize_slot_material(raw.get("type"))
     color_rgb, color_hex = _parse_slot_color(raw.get("color"))
+    raw_pct = raw.get("consumables_percent")
+    remaining_pct = raw_pct if (type(raw_pct) is int and 0 <= raw_pct <= 100) else None
+    raw_weight = raw.get("weight")
+    weight_g = raw_weight if (type(raw_weight) is int and 0 <= raw_weight <= 100_000) else None
     return {
         "slot": ams_index + 1,
         "ams_index": ams_index,
@@ -169,6 +187,9 @@ def _parse_onboard_slot(ams_index, raw):
         "material_type": material_type,
         "color_rgb": color_rgb,
         "color_hex": color_hex,
+        "remaining_pct": remaining_pct,
+        "weight_g": weight_g,
+        "sku": _sanitize_slot_sku(raw.get("sku")),
     }
 
 
@@ -194,11 +215,17 @@ def parse_onboard_box(boxes, *, model_id=KOBRA_X.model_id):
         raise ProtocolError("Only the onboard four-slot configuration is supported")
     by_index = _index_onboard_slots(boxes[0].get("slots"), topology.slot_count)
     slots = [_parse_onboard_slot(ams_index, by_index[ams_index]) for ams_index in range(topology.slot_count)]
+    raw_loaded = boxes[0].get("loaded_slot")
+    loaded_slot = (raw_loaded + 1) if (type(raw_loaded) is int and 0 <= raw_loaded < topology.slot_count) else None
+    raw_box_status = boxes[0].get("status")
+    box_status = raw_box_status if type(raw_box_status) is int else None
     return {
         "box_id": topology.box_id,
         "box_kind": topology.box_kind,
         "slot_count": topology.slot_count,
         "loaded_count": sum(1 for item in slots if item["status_label"] == "loaded"),
+        "loaded_slot": loaded_slot,
+        "box_status": box_status,
         "slots": slots,
     }
 

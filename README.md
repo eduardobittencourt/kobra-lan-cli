@@ -43,9 +43,13 @@ cd kobra-lan-cli
 # Read-only operations on the selected printer:
 ./kobra-lan status
 ./kobra-lan slots list
+./kobra-lan light status
 ./kobra-lan camera status
 ./kobra-lan files list
 ./kobra-lan files info agent-model.gcode
+# Reversible chamber light control (omits --execute; still enforces qualification and .device.lock):
+./kobra-lan light on
+./kobra-lan light off
 # Capture a single camera frame (requires optional external ffmpeg) or pipe raw FLV:
 ./kobra-lan camera snapshot --output /tmp/bed.jpg
 ./kobra-lan camera pipe --max-bytes 65536 > /tmp/sample.flv
@@ -79,9 +83,10 @@ with `--reprint-from PREVIOUS_ATTEMPT_ID` on both commands. See the
 [reprint workflow](docs/usage.md#deliberately-reprint-a-stored-file) for eligibility and safety checks.
 
 The canonical tree is `printer discover|pair|list|info|use|remove`, `doctor`, `status`,
-`slots list`, `camera status|snapshot|pipe`, `files list|info|upload|delete`,
+`slots list`, `light status|on|off`, `camera status|snapshot|pipe`, `files list|info|upload|delete`,
 `gcode inspect`, `print plan|start|watch|pause|resume|cancel`, `jobs list|info`,
 and `completion bash|zsh|fish`. Group `--help` describes read-only discovery/inventory,
+reversible chamber light control (`light on|off`, without `--execute`),
 camera inspection/capture, local history inspection, observation, planning and
 execution controls.
 `slots list` inspects the qualified Kobra X onboard four-slot filament box
@@ -117,10 +122,24 @@ job history are local and read-only; planning queries the printer without changi
 it. Text is the default; root `--json` selects the versioned machine contract.
 Exit codes are 0 (success, or `camera pipe` downstream pipe closure), 2
 (arguments/protocol/validation), 3 (configuration/dependency/network failure),
-and 130 (interrupted `printer discover`, `print watch`, `camera pipe`, lifecycle control, or
+and 130 (interrupted `printer discover`, `print watch`, `camera pipe`, chamber light toggle, lifecycle control, or
 stored-file deletion after publish).
 Global `--config`, `--printer`, `--state-dir` and `--json` precede the command.
 These examples describe the workflow; automated checks use synthetic fixtures.
+
+`light status` inspects the chamber LED state and brightness read-only over
+one pinned MQTT session (`info` and `light / query`, idle or printing) without
+writing local state. `light on` and `light off` are reversible non-destructive
+controls omitting `--execute` (while destructive and print-affecting commands
+keep `--execute`); they still enforce fresh Kobra X qualification, shared
+`.device.lock` locking, pre-flight no-op detection (`light_already_on|off`),
+single-shot MQTT `light / control` publish without retries, and bounded
+post-ACK `light / query` confirmation (`experimental: true`,
+`hardware_light_validated: true` on Kobra X model `20030` / firmware `2.0.2.8`,
+`false` on `2.0.2.2`).
+See [chamber light control](docs/usage.md#inspect-and-control-the-chamber-light)
+and [compatibility matrix](docs/compatibility.md) for per-firmware qualification
+evidence across `2.0.2.2` and `2.0.2.8`.
 
 `camera status` performs strictly read-only inspection over pinned MQTT (`info`
 and `peripherie`) without opening port `18088` or exposing stream URLs or

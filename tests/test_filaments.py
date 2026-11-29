@@ -169,12 +169,15 @@ class ParseOnboardBoxTests(unittest.TestCase):
     def test_mixed_loaded_empty_and_other_slots_sorted_and_sanitized(self):
         boxes = [{
             "id": -1,
+            "loaded_slot": 0,
+            "status": 1,
             "secret_url": "http://192.0.2.10/?token=SYNTHETIC",
             "slots": [
                 {"index": 3, "status": 2, "type": "TPU", "color": [10, 20, 30]},
                 {"index": 0, "status": 5, "type": "PLA High Speed", "color": [255, 255, 255, 255],
+                 "consumables_percent": 100, "weight": 1000, "sku": "AC-PLA-WHT",
                  "raw_unknown": "drop-me"},
-                {"index": 2, "status": 5, "type": "", "color": [10, 20, 30]},
+                {"index": 2, "status": 5, "type": "", "color": [10, 20, 30], "sku": ""},
                 {"index": 1, "status": 0, "type": "", "color": []},
             ],
         }]
@@ -183,29 +186,85 @@ class ParseOnboardBoxTests(unittest.TestCase):
         self.assertEqual(result["box_kind"], "onboard")
         self.assertEqual(result["slot_count"], 4)
         self.assertEqual(result["loaded_count"], 2)
+        self.assertEqual(result["loaded_slot"], 1)
+        self.assertEqual(result["box_status"], 1)
         self.assertNotIn("secret_url", result)
         self.assertEqual(result["slots"], [
             {
                 "slot": 1, "ams_index": 0, "status": 5, "status_label": "loaded",
                 "available_for_start": True, "material_type": "PLA High Speed",
                 "color_rgb": [255, 255, 255], "color_hex": "#FFFFFF",
+                "remaining_pct": 100, "weight_g": 1000, "sku": "AC-PLA-WHT",
             },
             {
                 "slot": 2, "ams_index": 1, "status": 0, "status_label": "empty",
                 "available_for_start": False, "material_type": None,
                 "color_rgb": None, "color_hex": None,
+                "remaining_pct": None, "weight_g": None, "sku": None,
             },
             {
                 "slot": 3, "ams_index": 2, "status": 5, "status_label": "loaded",
                 "available_for_start": False, "material_type": None,
                 "color_rgb": [10, 20, 30], "color_hex": "#0A141E",
+                "remaining_pct": None, "weight_g": None, "sku": None,
             },
             {
                 "slot": 4, "ams_index": 3, "status": 2, "status_label": "other",
                 "available_for_start": False, "material_type": "TPU",
                 "color_rgb": [10, 20, 30], "color_hex": "#0A141E",
+                "remaining_pct": None, "weight_g": None, "sku": None,
             },
         ])
+
+    def test_unloaded_slot_and_hostile_optional_slot_metadata_coerced_to_null(self):
+        boxes = [{
+            "id": -1,
+            "loaded_slot": -1,
+            "status": True,
+            "slots": [
+                {"index": 0, "status": 5, "type": "PLA High Speed", "color": [255, 255, 255],
+                 "consumables_percent": 101, "weight": -10, "sku": "https://example.test/?token=SECRET"},
+                {"index": 1, "status": 5, "type": "PLA High Speed", "color": [0, 150, 57],
+                 "consumables_percent": True, "weight": 100_001, "sku": "bad\x1b[31msku"},
+                {"index": 2, "status": 5, "type": "PLA High Speed", "color": [225, 6, 0],
+                 "consumables_percent": -1, "weight": True, "sku": "-----BEGIN PRIVATE KEY-----"},
+                {"index": 3, "status": 0, "type": "", "color": [],
+                 "consumables_percent": 0, "weight": 0, "sku": "x" * 81},
+            ],
+        }]
+        result = parse_onboard_box(boxes)
+        self.assertIsNone(result["loaded_slot"])
+        self.assertIsNone(result["box_status"])
+        for slot in result["slots"][:3]:
+            self.assertTrue(slot["available_for_start"])
+            self.assertIsNone(slot["remaining_pct"])
+            self.assertIsNone(slot["weight_g"])
+            self.assertIsNone(slot["sku"])
+        self.assertEqual(result["slots"][3]["remaining_pct"], 0)
+        self.assertEqual(result["slots"][3]["weight_g"], 0)
+        self.assertIsNone(result["slots"][3]["sku"])
+
+        # Out-of-range positive loaded_slot or bool loaded_slot coerces to None.
+        for bad_loaded in (4, -2, True, "1"):
+            with self.subTest(bad_loaded=bad_loaded):
+                out = parse_onboard_box([{**boxes[0], "loaded_slot": bad_loaded}])
+                self.assertIsNone(out["loaded_slot"])
+
+        # Leading/trailing control characters in SKU are rejected before strip, while ordinary spaces are trimmed.
+        sku_box = [{
+            "id": -1,
+            "slots": [
+                {"index": 0, "status": 5, "type": "PLA", "color": [1, 2, 3], "sku": "\nAC-PLA-WHT\r"},
+                {"index": 1, "status": 5, "type": "PLA", "color": [1, 2, 3], "sku": "\tAC-PLA-BLK"},
+                {"index": 2, "status": 5, "type": "PLA", "color": [1, 2, 3], "sku": "  AC-PLA-GRN  "},
+                {"index": 3, "status": 0, "type": "", "color": [], "sku": "   "},
+            ],
+        }]
+        sku_result = parse_onboard_box(sku_box)
+        self.assertIsNone(sku_result["slots"][0]["sku"])
+        self.assertIsNone(sku_result["slots"][1]["sku"])
+        self.assertEqual(sku_result["slots"][2]["sku"], "AC-PLA-GRN")
+        self.assertIsNone(sku_result["slots"][3]["sku"])
 
     def test_loaded_slot_with_incomplete_color_or_url_material_is_not_start_available(self):
         boxes = [{
@@ -378,10 +437,14 @@ class SlotsCliTests(unittest.TestCase):
                     }}
                 return {"code": 200, "data": {"multi_color_box": [{
                     "id": -1,
+                    "loaded_slot": 2,
+                    "status": 1,
                     "slots": [
-                        {"index": 0, "status": 5, "type": "PLA High Speed", "color": [255, 255, 255]},
+                        {"index": 0, "status": 5, "type": "PLA High Speed", "color": [255, 255, 255],
+                         "consumables_percent": 100, "weight": 1000, "sku": ""},
                         {"index": 1, "status": 0, "type": "", "color": []},
-                        {"index": 2, "status": 5, "type": "PETG", "color": [0, 255, 0, 255]},
+                        {"index": 2, "status": 5, "type": "PETG", "color": [0, 255, 0, 255],
+                         "consumables_percent": 75, "weight": 1000, "sku": "PETG-GRN"},
                         {"index": 3, "status": 2, "type": "ABS", "color": [12, 34, 56]},
                     ],
                 }]}}
@@ -410,12 +473,19 @@ class SlotsCliTests(unittest.TestCase):
         self.assertEqual(result["box_kind"], "onboard")
         self.assertEqual(result["slot_count"], 4)
         self.assertEqual(result["loaded_count"], 2)
+        self.assertEqual(result["loaded_slot"], 3)
+        self.assertEqual(result["box_status"], 1)
         self.assertEqual([s["slot"] for s in result["slots"]], [1, 2, 3, 4])
         self.assertEqual(result["slots"][0]["color_hex"], "#FFFFFF")
+        self.assertEqual(result["slots"][0]["remaining_pct"], 100)
+        self.assertEqual(result["slots"][0]["weight_g"], 1000)
+        self.assertIsNone(result["slots"][0]["sku"])
         self.assertTrue(result["slots"][0]["available_for_start"])
         self.assertEqual(result["slots"][1]["status_label"], "empty")
         self.assertFalse(result["slots"][1]["available_for_start"])
         self.assertEqual(result["slots"][2]["color_hex"], "#00FF00")
+        self.assertEqual(result["slots"][2]["remaining_pct"], 75)
+        self.assertEqual(result["slots"][2]["sku"], "PETG-GRN")
         self.assertEqual(result["slots"][3]["status_label"], "other")
         self.assertFalse(result["slots"][3]["available_for_start"])
 
@@ -425,11 +495,17 @@ class SlotsCliTests(unittest.TestCase):
             "Box kind: onboard",
             "Slot count: 4",
             "Loaded count: 2",
+            "Loaded slot: 3",
+            "Box status: 1",
             "PLA High Speed",
             "#FFFFFF",
+            "Remaining pct: 100",
+            "Weight g: 1000",
             "Status label: empty",
             "PETG",
             "#00FF00",
+            "Remaining pct: 75",
+            "Sku: PETG-GRN",
             "Status label: other",
             "Available for start: yes",
             "Available for start: no",

@@ -30,6 +30,7 @@ from .discovery import (
 )
 from .filaments import inspect_gcode_filaments, list_slots
 from .jobs import DEFAULT_LIMIT, KINDS, MAX_LIMIT, job_info, list_jobs, valid_record_id
+from .light import light_status, set_light
 from .mqtt import MQTT, validate_delete_filename
 from .printer import snapshot, file_details, safe_file_details, list_files
 from .upload import describe, execute
@@ -39,11 +40,11 @@ from .profiles import Registry, ProfileLocalError, validate_name
 from .qualification import (
     KOBRA_X,
     QUALIFICATION_SUMMARY,
-    QUALIFIED_FIRMWARE,
     is_camera_hardware_validated,
     is_control_hardware_validated,
     is_delete_hardware_validated,
     is_discovery_hardware_validated,
+    is_light_hardware_validated,
     is_valid_onboard_slot,
     onboard_topology,
 )
@@ -66,6 +67,8 @@ class Parser(argparse.ArgumentParser):
                 prog = f"{prog} print {parsed.print_command}"
             elif getattr(parsed, "command", None) == "camera" and parsed.camera_command in ("status", "snapshot", "pipe"):
                 prog = f"{prog} camera {parsed.camera_command}"
+            elif getattr(parsed, "command", None) == "light" and parsed.light_command in ("status", "on", "off"):
+                prog = f"{prog} light {parsed.light_command}"
             elif getattr(parsed, "command", None) == "printer" and parsed.printer_command == "discover":
                 prog = f"{prog} printer discover"
             self.error("Unrecognized arguments", prog=prog)
@@ -78,6 +81,7 @@ class Parser(argparse.ArgumentParser):
             "kobra-lan printer": "; choose discover, pair, list, info, use, or remove",
             "kobra-lan printer discover": f"; --timeout accepts whole seconds from 1 to {MAX_DISCOVER_TIMEOUT} and --interface accepts a bare IPv4 address",
             "kobra-lan printer pair": "; supply --name NAME and --host IPv4",
+            "kobra-lan light": "; choose status, on, or off",
             "kobra-lan camera": "; choose status, snapshot, or pipe",
             "kobra-lan camera snapshot": f"; supply --output PATH (.jpg, .jpeg, or .png) and optional --timeout (1 to {MAX_SNAPSHOT_TIMEOUT})",
             "kobra-lan camera pipe": f"; --timeout accepts 1 to {MAX_PIPE_TIMEOUT} and --max-bytes accepts 1 to {MAX_PIPE_BYTES}",
@@ -186,13 +190,24 @@ def slot_map_entry(value):
     )
 
 
+def _hardware_validation_summary(predicate):
+    validated = [fw for fw in sorted(KOBRA_X.firmware_versions) if predicate(KOBRA_X.model_id, fw)]
+    unvalidated = [fw for fw in sorted(KOBRA_X.firmware_versions) if not predicate(KOBRA_X.model_id, fw)]
+    if validated and not unvalidated:
+        return "true"
+    if not validated:
+        return "false"
+    return f"true on {', '.join(validated)}; false on {', '.join(unvalidated)}"
+
+
 def build_parser():
     """Build the canonical command metadata without opening access or state."""
     slot_count = onboard_topology().slot_count
-    discovery_validated = "true" if is_discovery_hardware_validated(KOBRA_X.model_id, QUALIFIED_FIRMWARE) else "false"
-    camera_validated = "true" if is_camera_hardware_validated(KOBRA_X.model_id, QUALIFIED_FIRMWARE) else "false"
-    control_validated = "true" if is_control_hardware_validated(KOBRA_X.model_id, QUALIFIED_FIRMWARE) else "false"
-    delete_validated = "true" if is_delete_hardware_validated(KOBRA_X.model_id, QUALIFIED_FIRMWARE) else "false"
+    discovery_validated = _hardware_validation_summary(is_discovery_hardware_validated)
+    light_validated = _hardware_validation_summary(is_light_hardware_validated)
+    camera_validated = _hardware_validation_summary(is_camera_hardware_validated)
+    control_validated = _hardware_validation_summary(is_control_hardware_validated)
+    delete_validated = _hardware_validation_summary(is_delete_hardware_validated)
     parser = Parser(prog="kobra-lan", description="Direct Kobra X LAN client; global options precede commands")
     parser.add_argument("--json", action="store_true", help="Version-1 machine result; place before command")
     parser.add_argument("--version", action="version", version=__version__)
@@ -253,6 +268,36 @@ def build_parser():
     slots.add_parser("list", help=f"List onboard filament slots (1..{slot_count}); read-only",
                      description=f"Read-only onboard four-slot inventory on {QUALIFICATION_SUMMARY} "
                                  "(idle or printing). Reports slot numbering, status, material, color, and start availability.")
+    p = sub.add_parser(
+        "light",
+        help="Inspect or toggle the chamber LED (status, on, off)",
+        description="status is read-only over pinned MQTT without writing local state. "
+                    "on and off are reversible non-destructive chamber LED controls that omit --execute "
+                    "(while destructive and print-affecting commands keep --execute), still enforcing fresh "
+                    "qualification, shared per-device locking, single-shot publish, and bounded post-ACK confirmation.",
+    )
+    light = p.add_subparsers(dest="light_command", required=True)
+    light.add_parser(
+        "status",
+        help="Inspect chamber LED state and brightness; read-only",
+        description=f"Read-only chamber LED inspection on {QUALIFICATION_SUMMARY} "
+                    f"(hardware_light_validated: {light_validated}). Queries pinned MQTT info and light/query "
+                    "without mutating printer or local state.",
+    )
+    light.add_parser(
+        "on",
+        help="Turn the chamber LED on; reversible control without --execute",
+        description=f"Experimental reversible chamber LED switch-on on {QUALIFICATION_SUMMARY} "
+                    f"(hardware_light_validated: {light_validated}). Omits --execute; acquires the per-device lock, "
+                    "checks current state, sends at most one non-replaying MQTT command, and polls for confirmation.",
+    )
+    light.add_parser(
+        "off",
+        help="Turn the chamber LED off; reversible control without --execute",
+        description=f"Experimental reversible chamber LED switch-off on {QUALIFICATION_SUMMARY} "
+                    f"(hardware_light_validated: {light_validated}). Omits --execute; acquires the per-device lock, "
+                    "checks current state, sends at most one non-replaying MQTT command, and polls for confirmation.",
+    )
     p = sub.add_parser("camera", help="Inspect camera status, capture a snapshot, or pipe raw FLV",
                        description="status is read-only over pinned MQTT without touching port 18088. "
                                    "snapshot and pipe attempt a direct read-only HTTP-FLV fetch first, falling back to "
@@ -572,6 +617,12 @@ def main(argv=None):
         return 130
 
 
+def _operate_light(args, config):
+    if args.light_command == "status":
+        return light_status(config)
+    return set_light(config, args.light_command, args.state_dir)
+
+
 def _operate_camera(args, config):
     if args.camera_command == "status":
         return camera_status(config)
@@ -612,6 +663,8 @@ def operate(args, config):
         return snapshot(config)
     if args.command == "slots":
         return list_slots(config)
+    if args.command == "light":
+        return _operate_light(args, config)
     if args.command == "camera":
         return _operate_camera(args, config)
     if args.command == "files":

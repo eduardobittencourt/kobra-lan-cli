@@ -46,6 +46,20 @@ are read-only network observations.
 is a read-only onboard four-slot filament inventory query over one pinned MQTT
 session on Kobra X model 20030 / firmware 2.0.2.2 (idle or printing) without
 state writes; external ACE and multi-box topologies remain unqualified and exit 2.
+.B light status
+is a strictly read-only chamber LED inspection over one pinned MQTT session
+(info and light/query) on Kobra X model 20030 / firmware 2.0.2.2 (idle or
+printing) without mutating printer or local state.
+.B light on|off
+are reversible non-destructive chamber LED controls that omit --execute (while
+destructive and print-affecting commands keep --execute). They acquire the
+shared per-device lease under --state-dir, verify fresh qualification, inspect
+current state (exiting 0 with light_already_on|off and no publish when already
+in the target state), publish at most one non-replaying MQTT light/control
+command, and run bounded post-ACK light/query confirmation
+(light_observed_on|off, light_acknowledged_unconfirmed, light_rejected, or
+light_uncertain_no_retry; experimental: true, hardware_light_validated: true on
+firmware 2.0.2.8 and false on 2.0.2.2).
 .B camera status
 is a strictly read-only camera inspection over one pinned MQTT session
 (info and peripherie) on Kobra X model 20030 / firmware 2.0.2.2
@@ -158,7 +172,7 @@ revoke access on the printer. Never remove operational attempt markers.
 0 indicates success (or downstream pipe closure on camera pipe); 2 indicates
 argument/protocol/validation failure; 3 indicates configuration/dependency/network
 failure. Interrupting printer discover, print watch, camera pipe, or an in-flight
-lifecycle control or stored-file deletion returns 130.
+chamber light toggle, lifecycle control, or stored-file deletion returns 130.
 Exit 0 for print watch means a result was returned, which can include an
 unknown print outcome. Operations are never retried automatically.
 .SH FILES

@@ -640,7 +640,12 @@ class JobsStoreTests(unittest.TestCase):
         obs_unverified = persist_observation(
             self.state_dir, self.device_digest, 1700000700, "unexpected-state.gcode",
             {"outcome": "unknown", "reason": "active_job_unverified", "phase": "printing",
-             "progress": 75, "current_layer": 38, "total_layers": 50},
+             "progress": 75, "current_layer": 38, "total_layers": 50,
+             "telemetry": {
+                 "temp": {"curr_nozzle_temp": 220, "target_nozzle_temp": 220},
+                 "fans": {"part_pct": 80, "aux_pct": 40},
+                 "print_speed": {"mode": 2, "label": "standard"},
+             }},
         )
         self.assertIsNotNone(obs_paused)
         self.assertIsNotNone(obs_stopping)
