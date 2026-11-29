@@ -572,7 +572,9 @@ class MQTT:
                 raise ProtocolError("Malformed MQTT light response")
             if response.get("msgid") == msgid:
                 code = response.get("code")
-                if type(code) is not int or code != 0:
+                if type(code) is not int:
+                    raise ProtocolError("Malformed MQTT light response")
+                if code != 0:
                     raise MQTTFailure(
                         "light",
                         "light_rejected",

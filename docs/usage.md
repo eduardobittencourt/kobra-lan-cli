@@ -86,8 +86,9 @@ kobra-lan --json --printer bench slots list
 `slots list` is strictly read-only: it resolves the selected printer via
 `--printer`, `--config`, or the saved default, opens one pinned MQTT session
 without writing local state or modifying device state, verifies a fresh `info`
-report for Kobra X model 20030 / firmware 2.0.2.2 (succeeding whether the
-printer is idle or actively printing), and queries `multiColorBox / getInfo`.
+report for Kobra X model 20030 / firmware 2.0.2.2 or 2.0.2.8 (succeeding
+whether the printer is idle or actively printing), and queries
+`multiColorBox / getInfo`.
 It reports the onboard four-slot box (`box_id: -1`, `box_kind: "onboard"`,
 `slot_count: 4`, `loaded_count`, nullable `loaded_slot` `1..4` or `null` when
 unloaded, nullable `box_status`) and four `slots` ordered by `ams_index` `0..3`
@@ -143,13 +144,13 @@ kobra-lan --printer bench light off
     and bounded post-ACK `light / query` confirmation (up to 5 polls at 1-second
     intervals) reporting `light_observed_on` / `light_observed_off` (exit 0) or
     `light_acknowledged_unconfirmed` (exit 0) without retrying.
-  - Rejection (`code != 0`, exit 2 `validation_failed`) or post-publish
-    transport failure/interrupt (exit 3 `operation_failed` / exit 130
-    `interrupted`) returns safe partial evidence and never resends
-    automatically. Live `light on`/`off` transitions and optical `camera
-    snapshot` confirmation were verified on Kobra X model `20030` / firmware
-    `2.0.2.8` on 2026-11-28 (`hardware_light_validated: true` on `2.0.2.8`,
-    `false` on `2.0.2.2`).
+  - An explicit non-zero integer rejection ACK (`code != 0`, exit 2
+    `validation_failed`) or a malformed post-publish response, transport
+    failure, or interrupt (exit 3 `operation_failed` / exit 130 `interrupted`)
+    returns safe partial evidence and never resends automatically. Live `light
+    on`/`off` transitions and optical `camera snapshot` confirmation were
+    verified on Kobra X model `20030` / firmware `2.0.2.8` on 2026-11-28
+    (`hardware_light_validated: true` on `2.0.2.8`, `false` on `2.0.2.2`).
 
 ## Inspect and capture camera video
 
@@ -164,11 +165,12 @@ kobra-lan camera pipe | ffplay -f flv -
 
 - **`camera status`** is strictly read-only: it opens one pinned authenticated
   MQTT session, verifies fresh qualification for Kobra X model 20030 / firmware
-  2.0.2.2, queries `info` and `peripherie`, and reports `camera_present`,
-  `timelapse_supported`, `stream_url_announced`, `stream_protocol` (`"http-flv"`),
-  `stream_port` (`18088`), `printer_state`, `experimental: true`, and
-  centralized `hardware_camera_validated`. It never opens port `18088`, never
-  mutates printer or local state, and never exposes stream URLs or tokens.
+  2.0.2.2 or 2.0.2.8, queries `info` and `peripherie`, and reports
+  `camera_present`, `timelapse_supported`, `stream_url_announced`,
+  `stream_protocol` (`"http-flv"`), `stream_port` (`18088`), `printer_state`,
+  `experimental: true`, and centralized `hardware_camera_validated` (`true` on
+  both `2.0.2.2` and `2.0.2.8`). It never opens port `18088`, never mutates
+  printer or local state, and never exposes stream URLs or tokens.
 - **Read-only-first acquisition with optional fallback**: `camera snapshot` and
   `camera pipe` verify fresh qualification and `camera == 1`, validate the
   announced local stream URL, and attempt a direct read-only HTTP `GET` to
@@ -248,12 +250,11 @@ kobra-lan --printer bench files delete old-model.gcode --execute
 
 Choose one root-level filename from `files list`. The command requires
 `--execute` and checks fresh identity and status on a pinned MQTT session for
-Kobra X model 20030 / firmware 2.0.2.2. It requires state `free` with no active
-project and refuses an active target, a directory, or a name that is missing
-or appears more than once. The result carries `dry_run: false`,
+Kobra X model 20030 / firmware 2.0.2.2 or 2.0.2.8. It requires state `free`
+with no active project and refuses an active target, a directory, or a name
+that is missing or appears more than once. The result carries `dry_run: false`,
 `experimental: true`, and centralized `hardware_delete_validated` (`true` on
-qualified Kobra X model 20030 / firmware 2.0.2.2, `false` on unqualified
-targets).
+`2.0.2.2`, `false` on `2.0.2.8` and unqualified targets).
 
 The command sends once and waits for a correlated ACK and a successful delete
 report. It checks the root listing up to three times, waiting one second
@@ -396,10 +397,11 @@ kobra-lan --printer bench print cancel --execute --filename agent-model.gcode
 
 `print pause`, `print resume`, and `print cancel` are **experimental**
 single-shot lifecycle controls (`experimental: true`,
-`hardware_control_validated: true` on qualified Kobra X model 20030 / firmware
-2.0.2.2, where live `pause`, `resume`, and `stop` transitions were validated on
-2026-11-23). They act on the active job on a qualified Kobra X
-(model 20030 / firmware 2.0.2.2), including jobs started by another client.
+`hardware_control_validated: true` on Kobra X model 20030 / firmware 2.0.2.2,
+where live `pause`, `resume`, and `stop` transitions were validated on
+2026-11-23, and `false` on `2.0.2.8`). They act on the active job on a
+qualified Kobra X (model 20030 / firmware 2.0.2.2 or 2.0.2.8), including jobs
+started by another client.
 Because `resuming` and `stopping` on firmware `2.0.2.2` often exceed the
 bounded 5-second post-ACK polling window, `print resume` and `print cancel`
 commonly return `control_acknowledged_not_confirmed` even when the printer
@@ -415,7 +417,8 @@ completes the transition shortly afterward.
   (`validation_failed`) before publishing.
 - **Strict pre-flight qualification and state preconditions:** Over one pinned
   MQTT session, the CLI verifies a fresh `info` report for Kobra X model 20030
-  / firmware 2.0.2.2 and consistent optional identifiers, then enforces:
+  / firmware 2.0.2.2 or 2.0.2.8 and consistent optional identifiers, then
+  enforces:
   - `print pause` (wire action `pause`): requires active `project.state == "printing"`.
   - `print resume` (wire action `resume`): requires `project.state == "paused"`.
   - `print cancel` (wire action `stop`): requires `project.state` in `printing`,
@@ -467,8 +470,10 @@ kobra-lan --json --printer bench print watch
 kobra-lan --json --printer bench print watch --quiet
 ```
 
-Watch observes the job already active at startup on a Kobra X model 20030 /
-firmware 2.0.2.2. It accepts jobs started from any client. It polls fresh
+Watch observes the job already active at startup on a qualified Kobra X model
+20030 / firmware 2.0.2.2 or 2.0.2.8 (active-print watch has been validated live
+on `2.0.2.2`; on `2.0.2.8`, only idle watch `no_active_job` has been verified
+live). It accepts jobs started from any client. It polls fresh
 `info` reports on one pinned MQTT connection and releases the managed profile
 lease as soon as that session is established. It requests status every five
 seconds after the initial query. The timeout accepts 1 to 259200 whole seconds

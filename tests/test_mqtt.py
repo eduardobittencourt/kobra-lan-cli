@@ -601,8 +601,8 @@ class MQTTLightTests(unittest.TestCase):
                 else:
                     self.assertEqual(len(sent), 1)
 
-    def test_set_light_once_rejects_nonzero_or_boolean_codes_without_republishing(self):
-        for bad_code in (1, -1, 500, None, False, "0"):
+    def test_set_light_once_rejects_nonzero_integer_codes_without_republishing(self):
+        for bad_code in (1, -1, 500):
             with self.subTest(code=bad_code):
                 self.client.sock.reset_mock()
 
@@ -615,6 +615,21 @@ class MQTTLightTests(unittest.TestCase):
                         self.client.set_light_once(1, 100)
                 self.assertEqual(caught.exception.code, "light_rejected")
                 self.assertEqual(caught.exception.exit_code, 2)
+                self.assertEqual(self.client.sock.sendall.call_count, 1)
+
+    def test_set_light_once_treats_non_integer_ack_codes_as_malformed_without_republishing(self):
+        for invalid_code in (None, False, True, "0", [], {}):
+            with self.subTest(code=invalid_code):
+                self.client.sock.reset_mock()
+
+                def receive(_deadline):
+                    mid = sent_publish_payload(self.client.sock)["msgid"]
+                    return self.publish("root/response", {"code": invalid_code, "msgid": mid})
+
+                with patch.object(self.client, "receive", side_effect=receive):
+                    with self.assertRaisesRegex(ProtocolError, "Malformed MQTT light response") as caught:
+                        self.client.set_light_once(1, 100)
+                self.assertNotIsInstance(caught.exception, MQTTFailure)
                 self.assertEqual(self.client.sock.sendall.call_count, 1)
 
     def test_set_light_once_never_republishes_on_timeout_close_or_malformed_packets(self):
