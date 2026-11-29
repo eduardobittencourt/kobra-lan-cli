@@ -247,6 +247,7 @@ class SetLightTests(unittest.TestCase):
             ("closed_on_ack", MQTTClosed("light", "protocol_rejected", "MQTT connection closed"), None, 3, "light_uncertain_no_retry"),
             ("interrupt_on_ack", KeyboardInterrupt(), None, 130, "light_uncertain_no_retry"),
             ("timeout_after_ack", {"code": 0, "msgid": "mid-2"}, MQTTFailure("status", "timeout", "timeout", 3), 3, "light_uncertain_no_retry"),
+            ("malformed_report_after_ack", {"code": 0, "msgid": "mid-4"}, {"code": 200, "data": {"lights": None}}, 3, "light_uncertain_no_retry"),
             ("interrupt_after_ack", {"code": 0, "msgid": "mid-3"}, KeyboardInterrupt(), 130, "light_uncertain_no_retry"),
         )
         for label, set_outcome, poll_error, expected_exit, expected_status in cases:
