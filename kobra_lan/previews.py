@@ -1,6 +1,5 @@
 """Read-only extraction of embedded PNG previews and thumbnails from stored printer files."""
 import base64
-import binascii
 import hashlib
 import re
 
@@ -86,7 +85,7 @@ def _decode_and_validate_png(raw_b64):
         raise ProtocolError("Embedded preview payload is not valid base64")
     try:
         png_bytes = base64.b64decode(compact, validate=True)
-    except (binascii.Error, ValueError):
+    except ValueError:
         raise ProtocolError("Embedded preview payload is not valid base64") from None
     dimensions = validate_png_bytes(
         png_bytes,

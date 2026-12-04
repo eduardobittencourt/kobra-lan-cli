@@ -169,10 +169,11 @@ class StoredFilePreviewTests(unittest.TestCase):
             "file_details": {"png_image": self.b64_preview, "thumbnail": ""},
         }
         thumb_out = self.root / "missing_thumb.png"
+        cfg = make_config()
         with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
             with self.assertRaises(ProtocolError) as caught:
                 previews.file_preview(
-                    make_config(),
+                    cfg,
                     filename="preview_only.gcode",
                     kind="thumbnail",
                     output_path=thumb_out,
@@ -194,6 +195,7 @@ class StoredFilePreviewTests(unittest.TestCase):
         self.assertEqual(result["filename"], "benchy.gcode")
         self.assertEqual(out.read_bytes(), self.png_preview)
 
+        cfg = make_config()
         for label, bad_info in (
             ("idle", make_info(state="free", project=None)),
             ("missing project", make_info(state="printing", project=None)),
@@ -205,7 +207,7 @@ class StoredFilePreviewTests(unittest.TestCase):
                 idle_out = self.root / f"idle-{label.replace(' ', '_')}.png"
                 with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
                     with self.assertRaises(ProtocolError):
-                        previews.file_preview(make_config(), active=True, output_path=idle_out)
+                        previews.file_preview(cfg, active=True, output_path=idle_out)
                 self.assertFalse(idle_out.exists())
 
     def test_pre_network_validation_rejects_selectors_extensions_existing_and_symlinks(self):
@@ -233,10 +235,11 @@ class StoredFilePreviewTests(unittest.TestCase):
             ("symlink dest with overwrite", dict(filename="benchy.gcode", output_path=link_file, overwrite=True)),
             ("symlink parent", dict(filename="benchy.gcode", output_path=link_dir / "out.png")),
         )
+        cfg = make_config()
         for label, kwargs in cases:
             with self.subTest(label=label), patch("kobra_lan.previews.MQTT") as mqtt_mock:
                 with self.assertRaises(previews.PreviewArgumentError):
-                    previews.file_preview(make_config(), **kwargs)
+                    previews.file_preview(cfg, **kwargs)
                 mqtt_mock.assert_not_called()
         self.assertEqual(existing.read_bytes(), b"keep-me")
 
@@ -265,6 +268,7 @@ class StoredFilePreviewTests(unittest.TestCase):
             ("too wide", {"png_image": base64.b64encode(too_wide_png).decode()}),
             ("oversized b64", {"png_image": "A" * (previews.MAX_PREVIEW_B64_CHARS + 4)}),
         )
+        cfg = make_config()
         for label, file_details in payload_cases:
             with self.subTest(label=label):
                 FakePreviewMQTT.details_by_name["bad.gcode"] = {
@@ -274,7 +278,7 @@ class StoredFilePreviewTests(unittest.TestCase):
                 out = self.root / f"bad-{label.replace(' ', '_')}.png"
                 with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
                     with self.assertRaises(ProtocolError) as caught:
-                        previews.file_preview(make_config(), filename="bad.gcode", output_path=out)
+                        previews.file_preview(cfg, filename="bad.gcode", output_path=out)
                 self.assertNotIn(secret_b64_marker, str(caught.exception))
                 self.assertFalse(out.exists())
 
@@ -284,7 +288,7 @@ class StoredFilePreviewTests(unittest.TestCase):
         out = self.root / "unqualified.png"
         with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
             with self.assertRaises(ProtocolError):
-                previews.file_preview(make_config(), filename="benchy.gcode", output_path=out)
+                previews.file_preview(cfg, filename="benchy.gcode", output_path=out)
         self.assertEqual(FakePreviewMQTT.calls, [("info", "query", None, True)])
         self.assertFalse(out.exists())
 

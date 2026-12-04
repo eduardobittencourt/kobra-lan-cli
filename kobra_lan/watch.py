@@ -276,9 +276,7 @@ class WatchProgress:
         """Passively extract validated storage/network scalars from non-retained push messages."""
         if not isinstance(topic, str) or not isinstance(payload, dict):
             return
-        if not (topic.endswith("/print/report")
-                or topic.endswith("/buried/report")
-                or topic.endswith("/buried")):
+        if not topic.endswith(("/print/report", "/buried/report", "/buried")):
             return
         data = payload.get("data")
         source = data if isinstance(data, dict) else payload
@@ -480,6 +478,27 @@ class WatchProgress:
         return None
 
 
+def _sanitize_persisted_diagnostics(diagnostics):
+    if not isinstance(diagnostics, dict):
+        return None
+    storage = diagnostics.get("storage")
+    network = diagnostics.get("network")
+    if not isinstance(storage, dict) or not isinstance(network, dict):
+        return None
+    clean_storage = sanitize_storage({
+        "storage_total": storage.get("total_mb"),
+        "storage_used": storage.get("used_mb"),
+    })
+    clean_network = sanitize_network({
+        "wifi_signal": network.get("wifi_signal_dbm"),
+    })
+    if (clean_storage["total_mb"] is None
+            and clean_storage["used_mb"] is None
+            and clean_network["wifi_signal_dbm"] is None):
+        return None
+    return {"storage": clean_storage, "network": clean_network}
+
+
 def persist_observation(
     state_dir,
     device_digest,
@@ -514,24 +533,9 @@ def persist_observation(
     for field in ("progress", "current_layer", "total_layers"):
         if field in result:
             record[field] = result[field]
-    if isinstance(diagnostics, dict):
-        storage = diagnostics.get("storage")
-        network = diagnostics.get("network")
-        if isinstance(storage, dict) and isinstance(network, dict):
-            clean_storage = sanitize_storage({
-                "storage_total": storage.get("total_mb"),
-                "storage_used": storage.get("used_mb"),
-            })
-            clean_network = sanitize_network({
-                "wifi_signal": network.get("wifi_signal_dbm"),
-            })
-            if (clean_storage["total_mb"] is not None
-                    or clean_storage["used_mb"] is not None
-                    or clean_network["wifi_signal_dbm"] is not None):
-                record["diagnostics"] = {
-                    "storage": clean_storage,
-                    "network": clean_network,
-                }
+    clean_diag = _sanitize_persisted_diagnostics(diagnostics)
+    if clean_diag is not None:
+        record["diagnostics"] = clean_diag
     directory = Path(state_dir) / "observations" / device_digest[:16]
     try:
         directory_fd = open_directory(directory, create=True, require_private=True)
@@ -546,6 +550,31 @@ def persist_observation(
     return observation_id
 
 
+def _poll_qualified_info(client, cfg, last_timestamp, on_message):
+    query_kwargs = {
+        "require_fresh": True,
+        "max_backward_skew_ms": WATCH_BACKWARD_SKEW_MS,
+        "min_timestamp": last_timestamp,
+    }
+    if on_message is not None:
+        query_kwargs["on_message"] = on_message
+    report = client.query("info", **query_kwargs)
+    info = payload_data(report)
+    if info_compatibility_issue(cfg.type_id, cfg.printer_id, info):
+        raise ProtocolError("Fresh status could not establish qualified Kobra X identity and firmware")
+    stamp = report.get("timestamp") if isinstance(report, dict) else None
+    next_timestamp = stamp if type(stamp) in (int, float) else last_timestamp
+    return info, next_timestamp
+
+
+def _is_timeout_error(error):
+    return (
+        isinstance(error, TimeoutError)
+        or (isinstance(error, MQTTFailure) and error.code == "timeout")
+        or (isinstance(error, MQTTIOFailure) and error.timed_out)
+    )
+
+
 def observe(registry, config, name, timeout, on_report, *, on_target=None, on_message=None):
     """Deliver fresh qualified info to on_report until it returns a result or time expires."""
     deadline = time.monotonic() + timeout
@@ -558,22 +587,10 @@ def observe(registry, config, name, timeout, on_report, *, on_target=None, on_me
                 client = session.enter_context(MQTT(cfg, deadline=deadline))
 
             while time.monotonic() < deadline:
-                query_kwargs = {
-                    "require_fresh": True,
-                    "max_backward_skew_ms": WATCH_BACKWARD_SKEW_MS,
-                    "min_timestamp": last_timestamp,
-                }
-                if on_message is not None:
-                    query_kwargs["on_message"] = on_message
-                report = client.query("info", **query_kwargs)
-                info = payload_data(report)
+                info, next_timestamp = _poll_qualified_info(client, cfg, last_timestamp, on_message)
                 if time.monotonic() >= deadline:
                     break
-                if info_compatibility_issue(cfg.type_id, cfg.printer_id, info):
-                    raise ProtocolError("Fresh status could not establish qualified Kobra X identity and firmware")
-                stamp = report.get("timestamp") if isinstance(report, dict) else None
-                if type(stamp) in (int, float):
-                    last_timestamp = stamp
+                last_timestamp = next_timestamp
                 result = on_report(info)
                 if result is not None:
                     return result
@@ -585,9 +602,6 @@ def observe(registry, config, name, timeout, on_report, *, on_target=None, on_me
     except UnicodeDecodeError:
         raise ProtocolError("Malformed MQTT status response") from None
     except (MQTTFailure, MQTTIOFailure, TimeoutError) as error:
-        timed_out = (isinstance(error, TimeoutError)
-                     or isinstance(error, MQTTFailure) and error.code == "timeout"
-                     or isinstance(error, MQTTIOFailure) and error.timed_out)
-        if not timed_out or time.monotonic() < deadline:
+        if not _is_timeout_error(error) or time.monotonic() < deadline:
             raise
     return None

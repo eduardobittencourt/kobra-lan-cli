@@ -914,6 +914,16 @@ def _publish_snapshot_at(parent_fd, tmp_name, dest_name, *, overwrite):
     os.unlink(tmp_name, dir_fd=parent_fd)
 
 
+def _validate_png_filename(name, label, error_cls):
+    if (
+        not name
+        or name in (".", "..")
+        or os.path.basename(name) != name
+        or any(ch in name for ch in ("/", "\\", "\x00"))
+    ):
+        raise error_cls(f"{label} --output must end in .png")
+
+
 def validate_png_output_path(output_path, *, overwrite=False, label="PNG", error_cls=CameraArgumentError):
     """Validate a .png output path inside an existing non-symlink directory without following symlinks."""
     if not isinstance(output_path, (str, Path)) or not str(output_path).strip():
@@ -926,15 +936,7 @@ def validate_png_output_path(output_path, *, overwrite=False, label="PNG", error
     if dest.suffix.lower() != ".png":
         raise error_cls(f"{label} --output must end in .png")
     name = dest.name
-    if (
-        not name
-        or name in (".", "..")
-        or os.path.basename(name) != name
-        or "/" in name
-        or "\\" in name
-        or "\x00" in name
-    ):
-        raise error_cls(f"{label} --output must end in .png")
+    _validate_png_filename(name, label, error_cls)
     parent = dest.parent if str(dest.parent) else Path(".")
     if os.path.islink(parent):
         raise error_cls(f"{label} output parent directory must not be a symbolic link")
@@ -947,7 +949,36 @@ def validate_png_output_path(output_path, *, overwrite=False, label="PNG", error
         raise error_cls(f"{label} --output resolves outside its parent directory")
     if not overwrite and os.path.lexists(dest):
         raise error_cls(f"{label} output path already exists; pass --overwrite to replace it")
-    return dest, parent, name
+    return dest, parent_real, name
+
+
+def _write_all_fd(fd, data):
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("Short write while saving PNG output")
+        view = view[written:]
+
+
+def _publish_png_at(parent_fd, tmp_name, dest_name, *, overwrite, label, error_cls):
+    if overwrite:
+        try:
+            existing = os.lstat(dest_name, dir_fd=parent_fd)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None:
+            if stat.S_ISLNK(existing.st_mode):
+                raise error_cls(f"{label} --output must not be a symbolic link")
+            if stat.S_ISDIR(existing.st_mode):
+                raise error_cls(f"{label} --output must be a file path, not a directory")
+        os.replace(tmp_name, dest_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        return
+    try:
+        os.link(tmp_name, dest_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+    except FileExistsError:
+        raise error_cls(f"{label} output path already exists; pass --overwrite to replace it") from None
+    os.unlink(tmp_name, dir_fd=parent_fd)
 
 
 def write_png_output_atomic(
@@ -960,7 +991,7 @@ def write_png_output_atomic(
     error_cls=CameraArgumentError,
 ):
     """Write validated PNG bytes atomically to output_path without following symlinks."""
-    dest, parent, dest_name = validate_png_output_path(
+    dest, parent_real, dest_name = validate_png_output_path(
         output_path, overwrite=overwrite, label=label, error_cls=error_cls
     )
     parent_fd = None
@@ -968,7 +999,7 @@ def write_png_output_atomic(
     tmp_name = None
     try:
         try:
-            parent_fd = os.open(str(parent), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            parent_fd = os.open(parent_real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         except OSError:
             raise error_cls(f"{label} output parent directory is not an accessible non-symlink directory") from None
 
@@ -980,35 +1011,13 @@ def write_png_output_atomic(
             dir_fd=parent_fd,
         )
         tmp_name = candidate
-
-        view = memoryview(png_bytes)
-        while view:
-            written = os.write(tmp_fd, view)
-            if written <= 0:
-                raise OSError("Short write while saving PNG output")
-            view = view[written:]
+        _write_all_fd(tmp_fd, png_bytes)
         os.close(tmp_fd)
         tmp_fd = None
 
-        if overwrite:
-            try:
-                existing = os.lstat(dest_name, dir_fd=parent_fd)
-            except FileNotFoundError:
-                existing = None
-            if existing is not None:
-                if stat.S_ISLNK(existing.st_mode):
-                    raise error_cls(f"{label} --output must not be a symbolic link")
-                if stat.S_ISDIR(existing.st_mode):
-                    raise error_cls(f"{label} --output must be a file path, not a directory")
-            os.replace(tmp_name, dest_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-        else:
-            try:
-                os.link(tmp_name, dest_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-            except FileExistsError:
-                raise error_cls(
-                    f"{label} output path already exists; pass --overwrite to replace it"
-                ) from None
-            os.unlink(tmp_name, dir_fd=parent_fd)
+        _publish_png_at(
+            parent_fd, tmp_name, dest_name, overwrite=overwrite, label=label, error_cls=error_cls
+        )
         tmp_name = None
     finally:
         if tmp_fd is not None:
