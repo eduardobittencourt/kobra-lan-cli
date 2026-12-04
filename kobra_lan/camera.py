@@ -924,6 +924,15 @@ def _validate_png_filename(name, label, error_cls):
         raise error_cls(f"{label} --output must end in .png")
 
 
+def _validate_png_parent(dest, label, error_cls):
+    parent = dest.parent if str(dest.parent) else Path(".")
+    if os.path.islink(parent):
+        raise error_cls(f"{label} output parent directory must not be a symbolic link")
+    if not parent.exists() or not parent.is_dir():
+        raise error_cls(f"{label} output parent directory does not exist")
+    return os.path.realpath(parent)
+
+
 def validate_png_output_path(output_path, *, overwrite=False, label="PNG", error_cls=CameraArgumentError):
     """Validate a .png output path inside an existing non-symlink directory without following symlinks."""
     if not isinstance(output_path, (str, Path)) or not str(output_path).strip():
@@ -937,19 +946,17 @@ def validate_png_output_path(output_path, *, overwrite=False, label="PNG", error
         raise error_cls(f"{label} --output must end in .png")
     name = dest.name
     _validate_png_filename(name, label, error_cls)
-    parent = dest.parent if str(dest.parent) else Path(".")
-    if os.path.islink(parent):
-        raise error_cls(f"{label} output parent directory must not be a symbolic link")
-    if not parent.exists() or not parent.is_dir():
-        raise error_cls(f"{label} output parent directory does not exist")
-    parent_real = os.path.realpath(parent)
+    parent_real = _validate_png_parent(dest, label, error_cls)
     resolved_candidate = os.path.abspath(os.path.join(parent_real, name))
     parent_prefix = parent_real if parent_real == os.sep else parent_real + os.sep
     if not resolved_candidate.startswith(parent_prefix):
         raise error_cls(f"{label} --output resolves outside its parent directory")
+    safe_name = os.path.basename(resolved_candidate)
+    if safe_name != name:
+        raise error_cls(f"{label} --output resolves outside its parent directory")
     if not overwrite and os.path.lexists(dest):
         raise error_cls(f"{label} output path already exists; pass --overwrite to replace it")
-    return dest, parent_real, name
+    return dest, parent_real, safe_name
 
 
 def _write_all_fd(fd, data):
@@ -962,9 +969,12 @@ def _write_all_fd(fd, data):
 
 
 def _publish_png_at(parent_fd, tmp_name, dest_name, *, overwrite, label, error_cls):
+    safe_dest = os.path.basename(dest_name)
+    if safe_dest != dest_name or safe_dest in ("", ".", ".."):
+        raise error_cls(f"{label} --output must end in .png")
     if overwrite:
         try:
-            existing = os.lstat(dest_name, dir_fd=parent_fd)
+            existing = os.lstat(safe_dest, dir_fd=parent_fd)
         except FileNotFoundError:
             existing = None
         if existing is not None:
@@ -972,10 +982,10 @@ def _publish_png_at(parent_fd, tmp_name, dest_name, *, overwrite, label, error_c
                 raise error_cls(f"{label} --output must not be a symbolic link")
             if stat.S_ISDIR(existing.st_mode):
                 raise error_cls(f"{label} --output must be a file path, not a directory")
-        os.replace(tmp_name, dest_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        os.replace(tmp_name, safe_dest, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
         return
     try:
-        os.link(tmp_name, dest_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        os.link(tmp_name, safe_dest, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
     except FileExistsError:
         raise error_cls(f"{label} output path already exists; pass --overwrite to replace it") from None
     os.unlink(tmp_name, dir_fd=parent_fd)
