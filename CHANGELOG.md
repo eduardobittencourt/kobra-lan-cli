@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- Add read-only stored and active file PNG preview extraction and push-only
+  storage/Wi-Fi diagnostic telemetry without weakening safety or backward
+  compatibility:
+  - Add `kobra-lan files preview [name] --output PATH [--kind preview|thumbnail]
+    [--active] [--overwrite]` in `kobra_lan/previews.py` over one pinned MQTT
+    session (`info` qualification check + `file / fileDetails`) with zero
+    external image binaries, pure-Python PNG structural verification, bounded
+    base64 decoding, atomic no-symlink `.png` output, and centralized
+    `hardware_preview_validated` (`true` on Kobra X `20030` / firmware
+    `2.0.2.8` backed by 2026-12-04 live probe evidence; `false` on `2.0.2.2`),
+    wired into CLI help and offline `bash`/`zsh`/`fish` completions.
+  - Extend read-only `files info <name>` with additive non-binary `previews`
+    presence booleans (`preview_present`, `thumbnail_present`) without leaking
+    raw base64 payloads.
+  - Add strictly validated `storage` (`total_mb`, `used_mb`) and `network`
+    (`wifi_signal_dbm` in `-120..0`) diagnostics: stateless `status` populates
+    them live when emitted in `info` and degrades cleanly to `null` on idle
+    firmware `2.0.2.2`/`2.0.2.8` without reading `--state-dir`; `print watch`
+    passively observes non-retained unsolicited `print/report` and
+    `buried/report` (or `buried`) push messages via `MQTT.query(..., on_message=)`
+    without altering outcome honesty, exposes them in final `telemetry`, and
+    persists optional sanitized `diagnostics` in saved `obs-*.json` records;
+    offline `jobs info <observation-id>` validates and surfaces persisted
+    `diagnostics` while preserving legacy observations untouched and flagging
+    malformed `diagnostics` as `incomplete`.
 - Improve `print watch` continuous observation and firmware `2.0.2.2` state
   coverage without weakening outcome honesty or redaction guarantees:
   - Track active Kobra X model `20030` / firmware `2.0.2.2` jobs continuously

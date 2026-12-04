@@ -52,11 +52,13 @@ class PrinterQualification:
     camera_hardware_validated: bool = False
     discovery_hardware_validated: bool = False
     light_hardware_validated: bool = False
+    preview_hardware_validated: bool = False
     control_validated_firmwares: frozenset[str] = frozenset()
     delete_validated_firmwares: frozenset[str] = frozenset()
     camera_validated_firmwares: frozenset[str] = frozenset()
     discovery_validated_firmwares: frozenset[str] = frozenset()
     light_validated_firmwares: frozenset[str] = frozenset()
+    preview_validated_firmwares: frozenset[str] = frozenset()
 
 
 KOBRA_X = PrinterQualification(
@@ -111,11 +113,13 @@ KOBRA_X = PrinterQualification(
     camera_hardware_validated=True,
     discovery_hardware_validated=True,
     light_hardware_validated=True,
+    preview_hardware_validated=True,
     control_validated_firmwares=_FW_2_0_2_2,
     delete_validated_firmwares=_FW_2_0_2_2,
     camera_validated_firmwares=QUALIFIED_FIRMWARES,
     discovery_validated_firmwares=_FW_2_0_2_2,
     light_validated_firmwares=_FW_2_0_2_8,
+    preview_validated_firmwares=_FW_2_0_2_8,
 )
 
 QUALIFIED_PRINTERS = MappingProxyType({KOBRA_X.model_id: KOBRA_X})
@@ -324,4 +328,11 @@ def is_light_hardware_validated(model_id, firmware):
     """Return True when chamber light control is hardware-validated for model_id and firmware."""
     return _operation_hardware_validated(
         model_id, firmware, "light_hardware_validated", "light_validated_firmwares"
+    )
+
+
+def is_preview_hardware_validated(model_id, firmware):
+    """Return True when stored-file preview extraction is hardware-validated for model_id and firmware."""
+    return _operation_hardware_validated(
+        model_id, firmware, "preview_hardware_validated", "preview_validated_firmwares"
     )

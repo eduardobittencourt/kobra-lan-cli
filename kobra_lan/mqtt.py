@@ -217,13 +217,14 @@ class MQTT:
         if header >> 4 != 3:
             return None
         topic, data = self._publish_fields(header, body)
-        if require_fresh and header & 1:
+        retained = bool(header & 1)
+        if require_fresh and retained:
             return None
         try:
             result = json.loads(data)
         except (ValueError, UnicodeDecodeError):
             return None
-        return (topic, result) if isinstance(result, dict) else None
+        return (topic, result, retained) if isinstance(result, dict) else None
 
     @staticmethod
     def _is_fresh_report(result, msgid, sent_timestamp, require_fresh,
@@ -241,7 +242,7 @@ class MQTT:
         return lower <= stamp <= upper and (min_timestamp is None or stamp > min_timestamp)
 
     def query(self, kind, action="query", data=None, *, require_fresh=False,
-              max_backward_skew_ms=0, min_timestamp=None):
+              max_backward_skew_ms=0, min_timestamp=None, on_message=None):
         # Keep this public method strictly read-only.
         self._validate_query_args(kind, action, max_backward_skew_ms, min_timestamp)
         self.begin_stage('status')
@@ -258,7 +259,9 @@ class MQTT:
             message = self._receive_query_message(deadline, require_fresh)
             if message is None:
                 continue
-            resp_topic, result = message
+            resp_topic, result, retained = message
+            if on_message is not None and not retained:
+                on_message(resp_topic, result)
             # FW 2.0.2.2 sends a correlated /response ACK, then a report with
             # its own msgid. Gate that report by the ACK and fresh timestamp.
             if result.get("msgid") == msgid and resp_topic.endswith(RESPONSE_SUFFIX):

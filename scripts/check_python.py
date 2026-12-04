@@ -23,8 +23,8 @@ SYNTHETIC_HOSTILE_URL = "https://example.test/?token=SYNTHETIC_PRIVATE"
 
 MODULES = {f"kobra_lan/{name}.py" for name in
            ("__init__", "camera", "cli", "cli_output", "completions", "config", "control", "delete_file", "discovery",
-            "filaments", "jobs", "light", "mqtt", "printer", "qualification", "start", "upload", "provisioning",
-            "pairing", "profiles", "diagnostics", "watch")}
+            "filaments", "jobs", "light", "mqtt", "previews", "printer", "qualification", "start", "upload",
+            "provisioning", "pairing", "profiles", "diagnostics", "watch")}
 DOCS = {
     "README.md", "LICENSE", "NOTICE.md", "CHANGELOG.md", "ROADMAP.md", "CONTRIBUTING.md",
     "AGENTS.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "docs/README.md", "docs/compatibility.md", "docs/pairing.md",
@@ -181,7 +181,17 @@ def main():
     assert json.loads(pipe_json_fail.stdout)["error"]["code"] == "invalid_arguments"
     files_help = subprocess.check_output([str(command), "files", "--help"],
                                          cwd=outside, env=probe_env, text=True)
-    assert "delete" in files_help
+    assert "preview" in files_help and "delete" in files_help
+    preview_help = subprocess.check_output([str(command), "files", "preview", "--help"],
+                                           cwd=outside, env=probe_env, text=True)
+    assert all(flag in preview_help for flag in ("--active", "--kind", "--output", "--overwrite",
+                                                 "hardware_preview_validated"))
+    for mode in ([], ["--json"]):
+        failure = subprocess.run([str(command), *mode, "files", "preview", "--output", "out.png"],
+                                 cwd=outside, env=probe_env, text=True, capture_output=True)
+        assert failure.returncode == 2 and not failure.stderr
+        if mode:
+            assert json.loads(failure.stdout)["error"]["code"] == "invalid_arguments"
     delete_help = subprocess.check_output([str(command), "files", "delete", "--help"],
                                           cwd=outside, env=probe_env, text=True)
     assert "--execute" in delete_help and "idle printer" in " ".join(delete_help.split())

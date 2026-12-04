@@ -1,0 +1,293 @@
+"""Offline unit tests for read-only stored and active file PNG preview extraction."""
+import base64
+import hashlib
+from pathlib import Path
+import struct
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import zlib
+
+from kobra_lan import previews
+from kobra_lan.camera import PNG_MAGIC
+from kobra_lan.config import ProtocolError
+
+
+def _png_chunk(chunk_type, payload):
+    crc = zlib.crc32(chunk_type + payload) & 0xFFFFFFFF
+    return struct.pack("!I", len(payload)) + chunk_type + payload + struct.pack("!I", crc)
+
+
+def make_png(width=512, height=512, fill=0):
+    ihdr = struct.pack("!IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    row = b"\x00" + bytes([fill]) * (width * 3)
+    idat = zlib.compress(row * height)
+    return PNG_MAGIC + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b"")
+
+
+def make_config():
+    return SimpleNamespace(
+        host="127.0.0.1",
+        http_port=18910,
+        mqtt_port=9883,
+        printer_id="SyntheticDevice01",
+        type_id=20030,
+    )
+
+
+def make_info(*, model="Anycubic Kobra X", version="2.0.2.8", state="free", project=None):
+    info = {
+        "model": model,
+        "version": version,
+        "state": state,
+        "deviceId": "SyntheticDevice01",
+        "modelId": 20030,
+    }
+    if project is not None:
+        info["project"] = project
+    return info
+
+
+class FakePreviewMQTT:
+    info_data = None
+    details_by_name = {}
+    calls = []
+    sessions = 0
+
+    def __init__(self, config, timeout=12, deadline=None, observer=None):
+        self.config = config
+        FakePreviewMQTT.sessions += 1
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+    def query(self, kind, action="query", data=None, *, require_fresh=False):
+        FakePreviewMQTT.calls.append((kind, action, data, require_fresh))
+        if kind == "info":
+            return {"code": 200, "data": FakePreviewMQTT.info_data}
+        if kind == "file" and action == "fileDetails":
+            name = data["filename"]
+            return {"code": 200, "data": FakePreviewMQTT.details_by_name[name]}
+        raise AssertionError(f"Unexpected query {(kind, action, data)}")
+
+
+class StoredFilePreviewTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        FakePreviewMQTT.calls = []
+        FakePreviewMQTT.sessions = 0
+        self.png_preview = make_png(16, 12, fill=0x11)
+        self.png_thumb = make_png(8, 8, fill=0x22)
+        self.b64_preview = base64.b64encode(self.png_preview).decode("ascii")
+        self.b64_thumb = base64.b64encode(self.png_thumb).decode("ascii")
+        FakePreviewMQTT.info_data = make_info(version="2.0.2.8", state="free")
+        FakePreviewMQTT.details_by_name = {
+            "benchy.gcode": {
+                "filename": "benchy.gcode",
+                "file_details": {
+                    "png_image": self.b64_preview,
+                    "thumbnail": self.b64_thumb,
+                    "svg_image": "<svg>ignored</svg>",
+                },
+            }
+        }
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_named_preview_extracts_png_image_over_one_mqtt_session(self):
+        out = self.root / "benchy.png"
+        with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
+            result = previews.file_preview(make_config(), filename="benchy.gcode", output_path=out)
+
+        self.assertEqual(FakePreviewMQTT.sessions, 1)
+        self.assertEqual(
+            FakePreviewMQTT.calls,
+            [
+                ("info", "query", None, True),
+                ("file", "fileDetails", {"root": "local", "filename": "benchy.gcode"}, False),
+            ],
+        )
+        self.assertEqual(out.read_bytes(), self.png_preview)
+        self.assertEqual(
+            result,
+            {
+                "filename": "benchy.gcode",
+                "source": "named",
+                "kind": "preview",
+                "image_field": "png_image",
+                "output_path": str(out),
+                "format": "png",
+                "width": 16,
+                "height": 12,
+                "bytes": len(self.png_preview),
+                "sha256": hashlib.sha256(self.png_preview).hexdigest(),
+                "model": "Anycubic Kobra X",
+                "firmware": "2.0.2.8",
+                "experimental": True,
+                "hardware_preview_validated": True,
+            },
+        )
+        self.assertEqual(list(self.root.glob(".kobra-lan-preview-*")), [])
+
+    def test_thumbnail_kind_extracts_thumbnail_strictly_and_tracks_firmware_validation(self):
+        FakePreviewMQTT.info_data = make_info(version="2.0.2.2", state="free")
+        out = self.root / "thumb.png"
+        with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
+            result = previews.file_preview(
+                make_config(),
+                filename="benchy.gcode",
+                kind="thumbnail",
+                output_path=out,
+            )
+        self.assertEqual(out.read_bytes(), self.png_thumb)
+        self.assertEqual(result["kind"], "thumbnail")
+        self.assertEqual(result["image_field"], "thumbnail")
+        self.assertEqual((result["width"], result["height"]), (8, 8))
+        self.assertEqual(result["firmware"], "2.0.2.2")
+        self.assertFalse(result["hardware_preview_validated"])
+
+    def test_preview_falls_back_to_thumbnail_when_png_image_empty_but_thumbnail_kind_does_not(self):
+        FakePreviewMQTT.details_by_name["fallback.gcode"] = {
+            "filename": "fallback.gcode",
+            "file_details": {"png_image": "", "thumbnail": self.b64_thumb},
+        }
+        out = self.root / "fallback.png"
+        with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
+            result = previews.file_preview(make_config(), filename="fallback.gcode", kind="preview", output_path=out)
+        self.assertEqual(out.read_bytes(), self.png_thumb)
+        self.assertEqual(result["kind"], "preview")
+        self.assertEqual(result["image_field"], "thumbnail")
+
+        FakePreviewMQTT.details_by_name["preview_only.gcode"] = {
+            "filename": "preview_only.gcode",
+            "file_details": {"png_image": self.b64_preview, "thumbnail": ""},
+        }
+        thumb_out = self.root / "missing_thumb.png"
+        with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
+            with self.assertRaises(ProtocolError) as caught:
+                previews.file_preview(
+                    make_config(),
+                    filename="preview_only.gcode",
+                    kind="thumbnail",
+                    output_path=thumb_out,
+                )
+        self.assertIn("thumbnail", str(caught.exception))
+        self.assertFalse(thumb_out.exists())
+
+    def test_active_mode_resolves_project_filename_and_refuses_idle_or_unsafe(self):
+        FakePreviewMQTT.info_data = make_info(
+            version="2.0.2.8",
+            state="printing",
+            project={"filename": "benchy.gcode", "progress": 42},
+        )
+        out = self.root / "active.png"
+        with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
+            result = previews.file_preview(make_config(), active=True, output_path=out)
+        self.assertEqual(FakePreviewMQTT.sessions, 1)
+        self.assertEqual(result["source"], "active")
+        self.assertEqual(result["filename"], "benchy.gcode")
+        self.assertEqual(out.read_bytes(), self.png_preview)
+
+        for label, bad_info in (
+            ("idle", make_info(state="free", project=None)),
+            ("missing project", make_info(state="printing", project=None)),
+            ("empty filename", make_info(state="printing", project={"filename": ""})),
+            ("traversal filename", make_info(state="printing", project={"filename": "../secret.gcode"})),
+        ):
+            with self.subTest(label=label):
+                FakePreviewMQTT.info_data = bad_info
+                idle_out = self.root / f"idle-{label.replace(' ', '_')}.png"
+                with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
+                    with self.assertRaises(ProtocolError):
+                        previews.file_preview(make_config(), active=True, output_path=idle_out)
+                self.assertFalse(idle_out.exists())
+
+    def test_pre_network_validation_rejects_selectors_extensions_existing_and_symlinks(self):
+        existing = self.root / "existing.png"
+        existing.write_bytes(b"keep-me")
+        link_file = self.root / "link.png"
+        link_file.symlink_to(existing)
+        subdir = self.root / "real_dir"
+        subdir.mkdir()
+        link_dir = self.root / "link_dir"
+        link_dir.symlink_to(subdir)
+        dir_as_png = self.root / "dir.png"
+        dir_as_png.mkdir()
+
+        cases = (
+            ("neither selector", dict(filename=None, active=False, output_path=self.root / "a.png")),
+            ("both selectors", dict(filename="benchy.gcode", active=True, output_path=self.root / "a.png")),
+            ("bad filename", dict(filename="../bad.gcode", active=False, output_path=self.root / "a.png")),
+            ("bad kind", dict(filename="benchy.gcode", kind="svg", output_path=self.root / "a.png")),
+            ("non-png suffix", dict(filename="benchy.gcode", output_path=self.root / "out.jpg")),
+            ("missing parent", dict(filename="benchy.gcode", output_path=self.root / "missing" / "out.png")),
+            ("directory dest", dict(filename="benchy.gcode", output_path=dir_as_png)),
+            ("existing without overwrite", dict(filename="benchy.gcode", output_path=existing, overwrite=False)),
+            ("symlink dest without overwrite", dict(filename="benchy.gcode", output_path=link_file, overwrite=False)),
+            ("symlink dest with overwrite", dict(filename="benchy.gcode", output_path=link_file, overwrite=True)),
+            ("symlink parent", dict(filename="benchy.gcode", output_path=link_dir / "out.png")),
+        )
+        for label, kwargs in cases:
+            with self.subTest(label=label), patch("kobra_lan.previews.MQTT") as mqtt_mock:
+                with self.assertRaises(previews.PreviewArgumentError):
+                    previews.file_preview(make_config(), **kwargs)
+                mqtt_mock.assert_not_called()
+        self.assertEqual(existing.read_bytes(), b"keep-me")
+
+        # Overwriting an existing regular file succeeds atomically.
+        with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
+            previews.file_preview(make_config(), filename="benchy.gcode", output_path=existing, overwrite=True)
+        self.assertEqual(existing.read_bytes(), self.png_preview)
+
+    def test_empty_corrupt_oversized_and_unqualified_payloads_fail_without_leak(self):
+        bad_crc_png = bytearray(self.png_preview)
+        bad_crc_png[-1] ^= 0xFF
+        secret_b64_marker = "SECRETBASE64MARKER" + ("A" * 40)
+        too_wide_ihdr = struct.pack("!IIBBBBB", 5000, 1, 8, 2, 0, 0, 0)
+        too_wide_png = (
+            PNG_MAGIC
+            + _png_chunk(b"IHDR", too_wide_ihdr)
+            + _png_chunk(b"IDAT", zlib.compress(b"\x00" + b"\x00" * 15000))
+            + _png_chunk(b"IEND", b"")
+        )
+        payload_cases = (
+            ("empty both", {"png_image": "", "thumbnail": ""}),
+            ("non-string field", {"png_image": 12345}),
+            ("invalid base64", {"png_image": f"!!!{secret_b64_marker}!!!"}),
+            ("not a png", {"png_image": base64.b64encode(b"NOT_A_PNG_" + secret_b64_marker.encode()).decode()}),
+            ("corrupt crc", {"png_image": base64.b64encode(bytes(bad_crc_png)).decode()}),
+            ("too wide", {"png_image": base64.b64encode(too_wide_png).decode()}),
+            ("oversized b64", {"png_image": "A" * (previews.MAX_PREVIEW_B64_CHARS + 4)}),
+        )
+        for label, file_details in payload_cases:
+            with self.subTest(label=label):
+                FakePreviewMQTT.details_by_name["bad.gcode"] = {
+                    "filename": "bad.gcode",
+                    "file_details": file_details,
+                }
+                out = self.root / f"bad-{label.replace(' ', '_')}.png"
+                with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
+                    with self.assertRaises(ProtocolError) as caught:
+                        previews.file_preview(make_config(), filename="bad.gcode", output_path=out)
+                self.assertNotIn(secret_b64_marker, str(caught.exception))
+                self.assertFalse(out.exists())
+
+        # Unqualified firmware or model is rejected before fileDetails query.
+        FakePreviewMQTT.calls = []
+        FakePreviewMQTT.info_data = make_info(version="9.9.9.9")
+        out = self.root / "unqualified.png"
+        with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
+            with self.assertRaises(ProtocolError):
+                previews.file_preview(make_config(), filename="benchy.gcode", output_path=out)
+        self.assertEqual(FakePreviewMQTT.calls, [("info", "query", None, True)])
+        self.assertFalse(out.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

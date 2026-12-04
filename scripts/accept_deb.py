@@ -96,7 +96,16 @@ def installed_probes(probe, version, home, work, before):
     assert all(flag in camera_pipe_help for flag in ("--timeout", "--max-bytes", "--no-start-capture"))
     pipe_json = json.loads(probe("--json", "camera", "pipe", code=2, probe_home=empty_home, quiet_stderr=True))
     assert pipe_json["error"]["code"] == "invalid_arguments"
-    assert "delete" in probe("files", "--help", probe_home=empty_home)
+    files_help = probe("files", "--help", probe_home=empty_home)
+    assert "preview" in files_help and "delete" in files_help
+    preview_help = probe("files", "preview", "--help", probe_home=empty_home)
+    assert all(flag in preview_help for flag in ("--active", "--kind", "--output", "--overwrite",
+                                                 "hardware_preview_validated"))
+    for mode in ([], ["--json"]):
+        output = probe(*mode, "files", "preview", "--output", "out.png", code=2,
+                       probe_home=empty_home, quiet_stderr=True)
+        if mode:
+            assert json.loads(output)["error"]["code"] == "invalid_arguments"
     delete_help = probe("files", "delete", "--help", probe_home=empty_home)
     assert "--execute" in delete_help and "idle printer" in " ".join(delete_help.split())
     hostile = "https://example.test/?token=SYNTHETIC_PRIVATE"

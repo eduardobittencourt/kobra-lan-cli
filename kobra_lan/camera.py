@@ -8,6 +8,7 @@ import re
 import select
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import time
@@ -511,9 +512,9 @@ def _validate_png_scanlines(raw, layout):
     return offset == len(raw)
 
 
-def _validate_png_idat(idat_parts, layout):
+def _validate_png_idat(idat_parts, layout, *, max_raw_bytes=MAX_PNG_RAW_BYTES):
     expected = sum(rows * (1 + stride) for rows, stride in layout)
-    if expected <= 0 or expected > MAX_PNG_RAW_BYTES:
+    if expected <= 0 or expected > max_raw_bytes:
         return False
     decomp = zlib.decompressobj()
     try:
@@ -525,7 +526,16 @@ def _validate_png_idat(idat_parts, layout):
     return _validate_png_scanlines(raw, layout)
 
 
-def _parse_png_dimensions(data):
+def validate_png_bytes(
+    data,
+    *,
+    max_bytes=MAX_IMAGE_BYTES,
+    max_dimension=None,
+    max_raw_bytes=MAX_PNG_RAW_BYTES,
+):
+    """Validate PNG signature, chunks, CRCs, bounded dimensions, and IDAT scanlines in pure Python."""
+    if not isinstance(data, (bytes, bytearray)) or not data or len(data) > max_bytes:
+        return None
     if len(data) < 33 or data[:8] != PNG_MAGIC:
         return None
     first = _read_png_chunk(data, 8)
@@ -536,13 +546,19 @@ def _parse_png_dimensions(data):
     )
     if width <= 0 or height <= 0 or compression != 0 or filter_method != 0:
         return None
+    if max_dimension is not None and (width > max_dimension or height > max_dimension):
+        return None
     layout = _png_scanline_layout(width, height, bit_depth, color_type, interlace)
     if layout is None:
         return None
     idat_parts = _collect_png_idat(data, first[2])
-    if idat_parts is None or not _validate_png_idat(idat_parts, layout):
+    if idat_parts is None or not _validate_png_idat(idat_parts, layout, max_raw_bytes=max_raw_bytes):
         return None
     return (width, height)
+
+
+def _parse_png_dimensions(data):
+    return validate_png_bytes(data)
 
 
 def _next_jpeg_marker(data, index):
@@ -896,6 +912,115 @@ def _publish_snapshot_at(parent_fd, tmp_name, dest_name, *, overwrite):
     except FileExistsError:
         raise ProtocolError("Snapshot output path already exists; pass --overwrite to replace it") from None
     os.unlink(tmp_name, dir_fd=parent_fd)
+
+
+def validate_png_output_path(output_path, *, overwrite=False, label="PNG", error_cls=CameraArgumentError):
+    """Validate a .png output path inside an existing non-symlink directory without following symlinks."""
+    if not isinstance(output_path, (str, Path)) or not str(output_path).strip():
+        raise error_cls(f"{label} --output must be a file path ending in .png")
+    dest = Path(output_path)
+    if os.path.islink(dest):
+        raise error_cls(f"{label} --output must not be a symbolic link")
+    if dest.exists() and dest.is_dir():
+        raise error_cls(f"{label} --output must be a file path, not a directory")
+    if dest.suffix.lower() != ".png":
+        raise error_cls(f"{label} --output must end in .png")
+    name = dest.name
+    if (
+        not name
+        or name in (".", "..")
+        or os.path.basename(name) != name
+        or "/" in name
+        or "\\" in name
+        or "\x00" in name
+    ):
+        raise error_cls(f"{label} --output must end in .png")
+    parent = dest.parent if str(dest.parent) else Path(".")
+    if os.path.islink(parent):
+        raise error_cls(f"{label} output parent directory must not be a symbolic link")
+    if not parent.exists() or not parent.is_dir():
+        raise error_cls(f"{label} output parent directory does not exist")
+    parent_real = os.path.realpath(parent)
+    resolved_candidate = os.path.abspath(os.path.join(parent_real, name))
+    parent_prefix = parent_real if parent_real == os.sep else parent_real + os.sep
+    if not resolved_candidate.startswith(parent_prefix):
+        raise error_cls(f"{label} --output resolves outside its parent directory")
+    if not overwrite and os.path.lexists(dest):
+        raise error_cls(f"{label} output path already exists; pass --overwrite to replace it")
+    return dest, parent, name
+
+
+def write_png_output_atomic(
+    output_path,
+    png_bytes,
+    *,
+    overwrite=False,
+    temp_prefix=".kobra-lan-png-",
+    label="PNG",
+    error_cls=CameraArgumentError,
+):
+    """Write validated PNG bytes atomically to output_path without following symlinks."""
+    dest, parent, dest_name = validate_png_output_path(
+        output_path, overwrite=overwrite, label=label, error_cls=error_cls
+    )
+    parent_fd = None
+    tmp_fd = None
+    tmp_name = None
+    try:
+        try:
+            parent_fd = os.open(str(parent), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            raise error_cls(f"{label} output parent directory is not an accessible non-symlink directory") from None
+
+        candidate = f"{temp_prefix}{uuid.uuid4().hex}.png"
+        tmp_fd = os.open(
+            candidate,
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=parent_fd,
+        )
+        tmp_name = candidate
+
+        view = memoryview(png_bytes)
+        while view:
+            written = os.write(tmp_fd, view)
+            if written <= 0:
+                raise OSError("Short write while saving PNG output")
+            view = view[written:]
+        os.close(tmp_fd)
+        tmp_fd = None
+
+        if overwrite:
+            try:
+                existing = os.lstat(dest_name, dir_fd=parent_fd)
+            except FileNotFoundError:
+                existing = None
+            if existing is not None:
+                if stat.S_ISLNK(existing.st_mode):
+                    raise error_cls(f"{label} --output must not be a symbolic link")
+                if stat.S_ISDIR(existing.st_mode):
+                    raise error_cls(f"{label} --output must be a file path, not a directory")
+            os.replace(tmp_name, dest_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        else:
+            try:
+                os.link(tmp_name, dest_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            except FileExistsError:
+                raise error_cls(
+                    f"{label} output path already exists; pass --overwrite to replace it"
+                ) from None
+            os.unlink(tmp_name, dir_fd=parent_fd)
+        tmp_name = None
+    finally:
+        if tmp_fd is not None:
+            os.close(tmp_fd)
+        if tmp_name is not None and parent_fd is not None:
+            try:
+                os.unlink(tmp_name, dir_fd=parent_fd)
+            except OSError:
+                pass
+        if parent_fd is not None:
+            os.close(parent_fd)
+    return dest
 
 
 def camera_snapshot(

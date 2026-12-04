@@ -500,6 +500,75 @@ class MQTTQueryFreshnessTests(unittest.TestCase):
             res = self.client.query("info", require_fresh=True, max_backward_skew_ms=5000)
         self.assertEqual(res["data"]["state"], "accepted_boundary")
 
+    def test_query_on_message_observes_non_retained_pushes_without_breaking_freshness_or_retained_rejection(self):
+        anchor_ms = 1700000020000
+        observed = []
+
+        def receive_fresh():
+            # Retained push must never reach on_message.
+            yield self.publish(
+                "root/buried/report",
+                {"type": "buried", "data": {"storage_total": 1000, "wifi_signal": -99}},
+                retained=True,
+            )
+            # Non-JSON and non-dict publishes are skipped cleanly.
+            yield (0x30, string("root/buried/report") + b"not-json")
+            yield (0x30, string("root/buried/report") + b"[1, 2]")
+            # Unsolicited non-retained buried & print pushes arrive before ACK.
+            yield self.publish(
+                "root/buried/report",
+                {"type": "buried", "data": {"storage_total": 4096, "storage_used": 512, "wifi_signal": -55}},
+            )
+            yield self.publish(
+                "root/print/report",
+                {"type": "print", "data": {"storage_used": 600}},
+            )
+            # Pre-ACK info report still rejected for query correlation.
+            yield self.info_report(timestamp=anchor_ms, state="pre_ack")
+            yield self.ack()
+            # Retained info report still rejected.
+            yield self.info_report(timestamp=anchor_ms, state="retained_info", retained=True)
+            yield self.info_report(timestamp=anchor_ms, state="printing")
+
+        packets = receive_fresh()
+        with patch("kobra_lan.mqtt.time.time", return_value=anchor_ms / 1000.0), \
+                patch.object(self.client, "receive", side_effect=lambda _: next(packets)):
+            res = self.client.query(
+                "info",
+                require_fresh=True,
+                on_message=lambda topic, payload: observed.append((topic, payload)),
+            )
+        self.assertEqual(res["data"]["state"], "printing")
+        topics = [topic for topic, _ in observed]
+        self.assertIn("root/buried/report", topics)
+        self.assertIn("root/print/report", topics)
+        # Retained buried push (-99) and retained info report must never be observed.
+        self.assertFalse(any(p.get("data", {}).get("wifi_signal") == -99 for _, p in observed))
+        self.assertFalse(any(p.get("data", {}).get("state") == "retained_info" for _, p in observed))
+
+        # Even with require_fresh=False, retained packets must never be passed to on_message.
+        self.client.sock.reset_mock()
+        observed_non_fresh = []
+
+        def receive_non_fresh():
+            request = sent_publish_payload(self.client.sock)
+            yield self.publish("root/buried/report", {"data": {"wifi_signal": -88}}, retained=True)
+            yield self.publish("root/buried/report", {"data": {"wifi_signal": -44}}, retained=False)
+            yield self.info_report(
+                timestamp=anchor_ms, state="free", msgid=request["msgid"], retained=True
+            )
+
+        packets_nf = receive_non_fresh()
+        with patch("kobra_lan.mqtt.time.time", return_value=anchor_ms / 1000.0), \
+                patch.object(self.client, "receive", side_effect=lambda _: next(packets_nf)):
+            res_nf = self.client.query(
+                "info",
+                require_fresh=False,
+                on_message=lambda topic, payload: observed_non_fresh.append((topic, payload)),
+            )
+        self.assertEqual(res_nf["data"]["state"], "free")
+        self.assertEqual(observed_non_fresh, [("root/buried/report", {"data": {"wifi_signal": -44}})])
+
 
 class MQTTLightTests(unittest.TestCase):
     def setUp(self):

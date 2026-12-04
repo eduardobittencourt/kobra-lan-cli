@@ -45,7 +45,7 @@ from a filename or network acknowledgement.
 | `printer use` | `name`, `default` |
 | `printer remove` | `name`, `registration_removed`, `deleted_files`, `preserved_files`, cleanup outcome |
 | `doctor` | Inner `version: 1`, safe `target`, ordered `checks`, `healthy` |
-| `status` | `identity`, sanitized `info`, `fans` (`part_pct`, `aux_pct`), `print_speed` (`mode`, `label`), best-effort `light` (`present`, `state`, `brightness`, `light_type`), best-effort `peripherals` (`camera_present`, `multi_color_box_present`, `usb_disk_present`), nullable `print` (including validated `remain_time`, `print_time`, `supplies_usage`), and `last_print` |
+| `status` | `identity`, sanitized `info`, `fans` (`part_pct`, `aux_pct`), `print_speed` (`mode`, `label`), best-effort `light` (`present`, `state`, `brightness`, `light_type`), best-effort `peripherals` (`camera_present`, `multi_color_box_present`, `usb_disk_present`), additive `storage` (`total_mb`, `used_mb`) and `network` (`wifi_signal_dbm`) (populated live when emitted in `info`, `null` on idle FW `2.0.2.2`/`2.0.2.8`), nullable `print` (including validated `remain_time`, `print_time`, `supplies_usage`), and `last_print` |
 | `slots list` | `device_digest`, `model`, `firmware`, `printer_state`, onboard box summary (`box_id: -1`, `box_kind: "onboard"`, `slot_count: 4`, `loaded_count`, nullable `loaded_slot`, nullable `box_status`), and ordered `slots` (`slot`, `ams_index`, `status`, `status_label`, `available_for_start`, nullable `material_type`, `color_rgb`, `color_hex`, `remaining_pct`, `weight_g`, `sku`) |
 | `light status` | `device_digest`, `model`, `firmware`, `printer_state`, `light_present`, `light_state` (`"on"`, `"off"`, `"unknown"`), nullable `brightness` (`0..100`), nullable `light_type`, `experimental: true`, `hardware_light_validated` |
 | `light on\|off` | `action`, `wire_action` (`"control"`), `device_digest`, `model`, `firmware`, `printer_state`, `light_present`, `light_state`, nullable `brightness`, nullable `light_type`, `status` (`light_observed_on\|off`, `light_already_on\|off`, `light_acknowledged_unconfirmed`, `light_rejected`, or `light_uncertain_no_retry`), `experimental: true`, `hardware_light_validated`, `before`, `ack`, and `after` when available |
@@ -53,16 +53,17 @@ from a filename or network acknowledgement.
 | `camera snapshot` | `output_path`, `format` (`"jpeg"` or `"png"`), `bytes`, `sha256`, `width`, `height`, `capture_mode` (`"direct"` or `"start_capture"`), `start_capture_used`, `stop_capture_sent`, `experimental: true`, `hardware_camera_validated` |
 | `camera pipe` | Raw binary HTTP-FLV bytes on stdout (`--json` rejected with exit 2); stderr-only diagnostics; exits 0 on EOF, limit, or broken pipe, and 130 on interrupt |
 | `files list` | `records` array of filename/size/directory metadata |
-| `files info` | `filename` and available safe file details |
+| `files info` | `filename`, available safe file details, and additive non-binary `previews` (`preview_present`, `thumbnail_present`) |
+| `files preview` | `filename`, `source` (`"named"` or `"active"`), `kind` (`"preview"` or `"thumbnail"`), `image_field` (`"png_image"` or `"thumbnail"`), `output_path`, `format: "png"`, `width`, `height`, `bytes`, `sha256`, `model`, `firmware`, `experimental: true`, `hardware_preview_validated` |
 | `gcode inspect` | `sha256`, `md5`, `size_bytes`, `remote_filename`, nullable `layer_count`, `slicer_version`, filament/color metadata (`paint_info_present`, ordered `filaments`, `filament_count`, `multicolor`, `tool_indices`, nullable `total_filament_used_g`), operation/qualification flags |
 | `files upload` | Manifest, verification/status flags, timestamp and `receipt_path` |
 | `files delete` | `filename`, `device_digest`, model/firmware, `status`, `dry_run: false`, `experimental: true`, `hardware_delete_validated: true`, `local_state`, sanitized `before`/`before_listing`, `ack`/`report`, and `after`/`after_listing` when available |
 | `print plan` | `file_sha256`, `device_digest`, model/firmware, canonical `payload`, `plan_sha256`, `slot_mapping`, `multicolor`, qualification flags, latest local `attempt_id` and `start_status` when available, and `previous_attempt_id` for a reprint review |
 | `print start` | Plan fields, `dry_run: false`, local `attempt_id`, `previous_attempt_id` for a reprint, status/ack/observation evidence and `receipt_path`; an uncertain error may return a subset of that evidence |
-| `print watch` | `outcome`, `reason`, verified `phase`, `progress` (percent), `current_layer`, `total_layers` when available, latest sanitized `telemetry` summary (`temp`, `fans`, `print_speed`) when observed, plus `observation_recorded` and `observation_id` when an active job was observed |
+| `print watch` | `outcome`, `reason`, verified `phase`, `progress` (percent), `current_layer`, `total_layers` when available, latest sanitized `telemetry` summary (`temp`, `fans`, `print_speed`, `storage`, `network`) when observed, plus `observation_recorded` and `observation_id` when an active job was observed |
 | `print pause\|resume\|cancel` | `action`, `wire_action`, `device_digest`, model/firmware, `status` (`control_observed_*`, `control_acknowledged_not_confirmed`, or `control_uncertain_no_retry`), `dry_run: false`, `experimental: true`, `hardware_control_validated: true`, `taskid`, optional `expected_filename`, sanitized `before`/`before_project`, `ack`, `after`, and `project` (subset retained on uncertain failure) |
 | `jobs list` | `device_digest`, `kind`, `limit`, `total_count`, `returned_count`, `incomplete_count`, `truncated`, newest-first `jobs` summaries, and local-only `coverage` metadata |
-| `jobs info` | Detailed start attempt (chain links, hashes, `slot_mapping`, preparation settings, `start_status`, `terminal_outcome: "unknown"`, `reprint_eligibility`, `upload_provenance`, `issues`, `unattributed_matching_observations`), saved watch observation, or `unreadable-<storage-key>` record, plus `coverage` metadata |
+| `jobs info` | Detailed start attempt (chain links, hashes, `slot_mapping`, preparation settings, `start_status`, `terminal_outcome: "unknown"`, `reprint_eligibility`, `upload_provenance`, `issues`, `unattributed_matching_observations`), saved watch observation (including optional persisted sanitized `diagnostics`), or `unreadable-<storage-key>` record, plus `coverage` metadata |
 
 This 0.x interface uses `--slot-map 0=N` in place of `--slot N` for a
 single filament with paint index 0. Replace reads of `selected_slot` on
@@ -240,6 +241,47 @@ means bounded observation saw the selected project active. Uncertain results
 retain durable reservations and explicitly forbid automatic resend. No outcome
 here claims completed printing or physical quality. Existing configs, receipts
 and device/file markers, including under `--state-dir`, remain authoritative.
+
+## Extract stored or active file previews
+
+```sh
+kobra-lan --printer bench files info agent-model.gcode
+kobra-lan --printer bench files preview agent-model.gcode --output /tmp/preview.png
+kobra-lan --printer bench files preview agent-model.gcode --kind thumbnail --output /tmp/thumb.png
+kobra-lan --printer bench files preview --active --output /tmp/active.png --overwrite
+```
+
+`files info <name>` includes additive, non-binary `previews` presence booleans
+(`preview_present`, `thumbnail_present`) derived from the existing
+`file / fileDetails` query without emitting raw base64 payloads.
+
+`files preview [name] --output PATH [--kind preview|thumbnail] [--active] [--overwrite]`
+is strictly read-only over one pinned MQTT session (`info` qualification check
+and `file / fileDetails`) with zero external image binaries, zero printer
+mutations, and zero `--state-dir` writes:
+
+- Supply either a stored root filename from `files list` or `--active`
+  (mutually exclusive); supplying neither or both exits 2 (`invalid_arguments`)
+  before target lookup or network access.
+- `--kind preview` (default) extracts `file_details.png_image` (512×512
+  top-down plate PNG on Kobra X firmware `2.0.2.8`), falling back to
+  `file_details.thumbnail` when `png_image` is empty and disclosing the
+  selected field via `image_field` (`"png_image"` or `"thumbnail"`).
+  `--kind thumbnail` strictly extracts `thumbnail` (260×260 isometric model
+  PNG) without substituting `png_image`.
+- Before contacting the printer, `--output PATH` is validated as a `.png` file
+  inside an existing non-symlink directory, refusing symlinks, directories, and
+  existing files unless `--overwrite` is supplied.
+- Base64 decoding enforces bounded size limits (`<= 8 MiB` base64), PNG
+  structure (signature, `IHDR`/`IDAT`/`IEND`, CRCs, bounded dimensions
+  `<= 4096×4096`, and bounded decompressed pixel buffer `<= 64 MiB`) is verified
+  purely in Python, and output is published atomically without following
+  symlinks. Raw base64 payloads are never echoed to `stdout` or `stderr`.
+- Results report `filename`, `source` (`"named"` or `"active"`), `kind`,
+  `image_field`, `output_path`, `format: "png"`, `width`, `height`, `bytes`,
+  `sha256`, `model`, `firmware`, `experimental: true`, and centralized
+  `hardware_preview_validated` (`true` on Kobra X model `20030` / firmware
+  `2.0.2.8`, `false` on `2.0.2.2` and unqualified targets).
 
 ## Delete a stored file
 
@@ -489,9 +531,23 @@ and print speed mode label) and never emit filenames, URLs, credentials, raw
 fields, or terminal controls. Pass `--quiet` to suppress live `stderr` updates.
 `no_active_job` and pre-observation failures emit nothing to `stderr`. The final
 (and partial) `stdout` result also includes a sanitized `telemetry` summary
-(`temp`, `fans`, `print_speed`) when observed during the job, while persisted
-observation files under `<state-dir>/observations/<device>/` remain
-backward-compatible with `jobs list|info`.
+(`temp`, `fans`, `print_speed`, `storage`, `network`) when observed during the
+job. While waiting on fresh `info` polls, `print watch` passively inspects
+non-retained unsolicited `print/report` and `buried/report` (or `buried`) push
+messages arriving on the open MQTT session (plus `info` if present) to capture
+validated `storage_total`/`storage_used` (`total_mb`, `used_mb`) and
+`wifi_signal` (`wifi_signal_dbm` in `-120..0`) without issuing extra queries or
+altering outcome honesty; retained, invalid, or hostile push payloads are
+ignored safely. When at least one storage or Wi-Fi scalar is captured during an
+active watch, the persisted `obs-*.json` file stores an optional sanitized
+`diagnostics` block (`storage`, `network`) alongside existing fields, while
+legacy observation files without `diagnostics` remain valid and untouched in
+`jobs list|info`. Because stock firmware `2.0.2.2`/`2.0.2.8` omits
+`storage_total`, `storage_used`, and `wifi_signal` from all idle read-only
+queries, `status` remains strictly stateless (never reading `--state-dir`) and
+degrades idle `storage`/`network` fields cleanly to `null`; use `jobs info
+<observation-id>` for offline inspection of diagnostics captured during `print
+watch`.
 
 The command sends one final summary to `stdout` (text or single-line `--json`).
 Exit 0 means the observer returned a result. The outcome `no_active_job`
@@ -595,6 +651,15 @@ the same `printer_id` and `--state-dir` see identical local history.
   `ams_index`, `material_type`, `gcode_color_hex`, and `slot_color_hex`.
   The mapping is `null` when unavailable or unreadable. `jobs list` keeps
   its compact summary.
+- **Saved watch observations:** `jobs info <observation-id>` reports
+  `client_attribution: "unattributed"`, timestamps, validated
+  `observed_filename`, outcome, reason, phase (`preparing`, `printing`,
+  `paused`, or `stopping`), last verified scalar progress, and optional
+  persisted sanitized `diagnostics` (`storage: {"total_mb", "used_mb"}`,
+  `network: {"wifi_signal_dbm"}`) when recorded by `print watch`. Legacy
+  observations without `diagnostics` remain `completeness: "complete"` and
+  byte-for-byte untouched without fabricating storage or Wi-Fi values;
+  malformed `diagnostics` mark the record `incomplete` (`invalid_observation`).
 - **Incomplete and unreadable records:** Non-canonical (including preexisting
   pre-v1 file-keyed) files, marker-only reservations, receipt-only files,
   mismatched pairs, unverified active evidence, orphan successors, and
@@ -832,6 +897,24 @@ verification on 2026-11-28 ran against Kobra X model `20030` reporting firmware
   `2.0.2.8`, while `hardware_start_validated`, `hardware_control_validated`,
   `hardware_delete_validated`, and `hardware_discovery_validated` remain `false`
   on `2.0.2.8` until observed live on that firmware.
+
+Read-only firmware `2.0.2.8` preview and diagnostic telemetry probe on
+2026-12-04 ran against idle Kobra X model `20030` reporting firmware `2.0.2.8`:
+- `file / fileDetails` across four stored `.gcode` files returned distinct,
+  valid base64-encoded PNG payloads in `png_image` (512×512 top-down plate
+  preview) and `thumbnail` (260×260 isometric model thumbnail), establishing
+  `hardware_preview_validated: true` on `20030` / `2.0.2.8` (remaining `false`
+  on `2.0.2.2`).
+- Probing every read-only idle MQTT query (`info / query`, `info / net`,
+  `status / query`, `print / query`, `print / getSliceParam`,
+  `peripherie / query`, `light / query`, `multiColorBox / getInfo`,
+  `file / listLocal`) confirmed that stock firmware `2.0.2.8` (like `2.0.2.2`)
+  exposes no on-demand idle query returning `storage_total`, `storage_used`, or
+  `wifi_signal`; those fields arrive only in unsolicited push-only
+  `print/report` and `buried/report` MQTT events during print transitions.
+  Accordingly, idle `status` degrades `storage` and `network` cleanly to `null`
+  without reading `--state-dir`, while `print watch` passively captures and
+  persists them into saved observations inspectable offline via `jobs info`.
 
 ## Saved target selection
 

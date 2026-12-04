@@ -46,6 +46,7 @@ class CompletionTests(unittest.TestCase):
             self.assertIn('printer:discover', script)
             self.assertIn('printer discover:--timeout', script)
             self.assertIn('printer discover:--interface', script)
+            self.assertIn('files:preview', script)
             self.assertIn('files:delete', script)
             self.assertIn('light:status', script)
             self.assertIn('light:on', script)
@@ -58,6 +59,15 @@ class CompletionTests(unittest.TestCase):
                                     for line in script.splitlines()))
                 self.assertTrue(any('xprinter discover' in line and ' -l interface -r' in line
                                     for line in script.splitlines()))
+                self.assertTrue(any('xfiles preview' in line and ' -l output -r -F' in line
+                                    for line in script.splitlines()))
+                self.assertTrue(any('xfiles preview' in line and ' -l kind -r -a' in line
+                                    and 'preview' in line and 'thumbnail' in line
+                                    for line in script.splitlines()))
+                self.assertTrue(any('xfiles preview' in line and line.endswith(' -l active')
+                                    for line in script.splitlines()))
+                self.assertTrue(any('xfiles preview' in line and line.endswith(' -l overwrite')
+                                    for line in script.splitlines()))
                 self.assertTrue(any('xfiles delete' in line and line.endswith(' -l execute')
                                     for line in script.splitlines()))
                 self.assertTrue(any('xcamera snapshot' in line and ' -l output -r -F' in line
@@ -69,6 +79,12 @@ class CompletionTests(unittest.TestCase):
             else:
                 self.assertTrue(any("'printer discover') candidates=" in line
                                     and '--timeout' in line and '--interface' in line
+                                    for line in script.splitlines()))
+                self.assertIn("'files preview:--output')", script)
+                self.assertIn("'files preview:--kind')", script)
+                self.assertTrue(any("'files preview') candidates=" in line
+                                    and '--active' in line and '--kind' in line
+                                    and '--output' in line and '--overwrite' in line
                                     for line in script.splitlines()))
                 self.assertIn("'files delete') candidates='-h --help --execute'", script)
                 self.assertIn("'camera snapshot:--output')", script)
@@ -109,6 +125,14 @@ _kobra_lan; printf '%s\\n' "${COMPREPLY[@]}"
 printf 'files:%s\\n' "${COMPREPLY[@]}"
 COMP_WORDS=(kobra-lan files delete a.gcode --ex); COMP_CWORD=4
 _kobra_lan; printf 'files delete:%s\\n' "${COMPREPLY[@]}"
+COMP_WORDS=(kobra-lan files preview --ac); COMP_CWORD=3
+_kobra_lan; printf 'files-preview:%s\\n' "${COMPREPLY[@]}"
+COMP_WORDS=(kobra-lan files preview --ov); COMP_CWORD=3
+_kobra_lan; printf 'files-preview:%s\\n' "${COMPREPLY[@]}"
+COMP_WORDS=(kobra-lan files preview --kind ''); COMP_CWORD=4
+_kobra_lan; printf 'files-preview-kind:%s\\n' "${COMPREPLY[@]}"
+COMP_WORDS=(kobra-lan files preview --output pypro); COMP_CWORD=4
+_kobra_lan; printf 'files-preview-file:%s\\n' "${COMPREPLY[@]}"
 COMP_WORDS=(kobra-lan printer ''); COMP_CWORD=2
 _kobra_lan; printf 'printer:%s\\n' "${COMPREPLY[@]}"
 COMP_WORDS=(kobra-lan printer discover --int); COMP_CWORD=3
@@ -174,7 +198,10 @@ _kobra_lan; printf '%s\\n' "${COMPREPLY[@]}"
                          'root:slots', 'slots:list', 'root:light', 'light:status', 'light:on', 'light:off',
                          'root:camera', 'camera:status', 'camera:snapshot', 'camera:pipe',
                          'camera-snap:--output', 'camera-snap:--no-start-capture', 'camera-snap-file:pyproject.toml',
-                         'camera-pipe:--max-bytes', 'files:delete', 'files delete:--execute',
+                         'camera-pipe:--max-bytes', 'files:preview', 'files:delete', 'files delete:--execute',
+                         'files-preview:--active', 'files-preview:--overwrite',
+                         'files-preview-kind:preview', 'files-preview-kind:thumbnail',
+                         'files-preview-file:pyproject.toml',
                          'plan:--reprint-from', 'start:--reprint-from',
                          'print:pause', 'print:resume', 'print:cancel',
                          'pause:--execute', 'pause:--filename', 'resume:--execute', 'resume:--filename',
@@ -258,6 +285,12 @@ end
 for item in (complete -C 'kobra-lan files delete a.gcode --ex')
   printf 'files delete:%s\\n' $item
 end
+for item in (complete -C 'kobra-lan files preview --ac')
+  printf 'files-preview:%s\\n' $item
+end
+for item in (complete -C 'kobra-lan files preview --kind ')
+  printf 'files-preview-kind:%s\\n' $item
+end
 for item in (complete -C 'kobra-lan printer ')
   printf 'printer:%s\\n' $item
 end
@@ -322,7 +355,8 @@ complete -C 'kobra-lan --j'
                          'root:slots', 'slots:list', 'root:light', 'light:status', 'light:on', 'light:off',
                          'root:camera', 'camera:status', 'camera:snapshot', 'camera:pipe',
                          'camera-snap:--no-start-capture', 'camera-pipe:--max-bytes',
-                         'files:delete', 'files delete:--execute',
+                         'files:preview', 'files:delete', 'files delete:--execute',
+                         'files-preview:--active', 'files-preview-kind:preview', 'files-preview-kind:thumbnail',
                          'plan:--reprint-from', 'start:--reprint-from',
                          'print:pause', 'print:resume', 'print:cancel',
                          'pause:--execute', 'pause:--filename', 'resume:--execute', 'resume:--filename',
@@ -343,6 +377,10 @@ _kobra_lan
 for candidate in $(_kobra_lan); do print -r -- "files:$candidate"; done
 words=(kobra-lan files delete a.gcode --ex); CURRENT=5
 for candidate in $(_kobra_lan); do print -r -- "files delete:$candidate"; done
+words=(kobra-lan files preview --ac); CURRENT=4
+for candidate in $(_kobra_lan); do print -r -- "files-preview:$candidate"; done
+words=(kobra-lan files preview --kind ''); CURRENT=5
+for candidate in $(_kobra_lan); do print -r -- "files-preview-kind:$candidate"; done
 words=(kobra-lan printer ''); CURRENT=3
 for candidate in $(_kobra_lan); do print -r -- "printer:$candidate"; done
 words=(kobra-lan printer discover --int); CURRENT=4
@@ -402,7 +440,8 @@ _kobra_lan
                          'root:slots', 'slots:list', 'root:light', 'light:status', 'light:on', 'light:off',
                          'root:camera', 'camera:status', 'camera:snapshot', 'camera:pipe',
                          'camera-snap:--no-start-capture', 'camera-pipe:--max-bytes',
-                         'files:delete', 'files delete:--execute',
+                         'files:preview', 'files:delete', 'files delete:--execute',
+                         'files-preview:--active', 'files-preview-kind:preview', 'files-preview-kind:thumbnail',
                          'plan:--reprint-from', 'start:--reprint-from',
                          'print:pause', 'print:resume', 'print:cancel',
                          'pause:--execute', 'pause:--filename', 'resume:--execute', 'resume:--filename',
