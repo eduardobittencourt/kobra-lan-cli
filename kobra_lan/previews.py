@@ -40,7 +40,7 @@ def validate_preview_request(*, filename=None, active=False, kind="preview", out
             ) from None
     if type(kind) is not str or kind not in PREVIEW_KINDS:
         raise PreviewArgumentError("Preview --kind must be preview or thumbnail")
-    dest, _parent, _name = validate_png_output_path(
+    dest, _name = validate_png_output_path(
         output_path,
         overwrite=overwrite,
         label="Preview",

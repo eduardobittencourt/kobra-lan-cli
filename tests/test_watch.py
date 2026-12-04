@@ -1223,3 +1223,36 @@ class WatchCliTests(unittest.TestCase):
         self.assertNotIn("telemetry", idle_env["result"])
         after_files = sorted((self.state_dir / "observations" / digest[:16]).iterdir())
         self.assertEqual(before_files, after_files)
+
+    def test_final_info_report_diagnostics_captured_before_job_disappeared_return(self):
+        digest = hashlib.sha256(b"SyntheticDefault").hexdigest()
+        polls = [
+            {
+                "data": {
+                    **INFO, "deviceId": "SyntheticDefault", "state": "busy",
+                    "storage_total": 4096, "storage_used": 512,
+                    "project": {"state": "printing", "task_id": "-1", "filename": "sample.gcode",
+                                "progress": 90, "curr_layer": 90, "total_layers": 100},
+                }
+            },
+            {
+                "data": {
+                    **INFO, "deviceId": "SyntheticDefault", "state": "free",
+                    "storage_used": 600, "wifi_signal": -52,
+                    "project": None, "last_project": {},
+                }
+            },
+        ]
+        self.client.query.side_effect = polls
+        rendered, _ = self.invoke(["--json", "print", "watch", "--quiet"], 0, return_stderr=True)
+        env = json.loads(rendered)
+        self.assertEqual(env["result"]["outcome"], "unknown")
+        self.assertEqual(env["result"]["reason"], "job_disappeared")
+        self.assertEqual(env["result"]["telemetry"]["storage"], {"total_mb": 4096, "used_mb": 600})
+        self.assertEqual(env["result"]["telemetry"]["network"], {"wifi_signal_dbm": -52})
+        obs_id = env["result"]["observation_id"]
+        saved = json.loads((self.state_dir / "observations" / digest[:16] / f"{obs_id}.json").read_text())
+        self.assertEqual(
+            saved["diagnostics"],
+            {"storage": {"total_mb": 4096, "used_mb": 600}, "network": {"wifi_signal_dbm": -52}},
+        )

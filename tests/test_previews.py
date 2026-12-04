@@ -217,6 +217,8 @@ class StoredFilePreviewTests(unittest.TestCase):
         link_file.symlink_to(existing)
         subdir = self.root / "real_dir"
         subdir.mkdir()
+        nested = subdir / "nested"
+        nested.mkdir()
         link_dir = self.root / "link_dir"
         link_dir.symlink_to(subdir)
         dir_as_png = self.root / "dir.png"
@@ -234,6 +236,7 @@ class StoredFilePreviewTests(unittest.TestCase):
             ("symlink dest without overwrite", dict(filename="benchy.gcode", output_path=link_file, overwrite=False)),
             ("symlink dest with overwrite", dict(filename="benchy.gcode", output_path=link_file, overwrite=True)),
             ("symlink parent", dict(filename="benchy.gcode", output_path=link_dir / "out.png")),
+            ("symlink ancestor", dict(filename="benchy.gcode", output_path=link_dir / "nested" / "out.png")),
         )
         cfg = make_config()
         for label, kwargs in cases:
@@ -247,6 +250,24 @@ class StoredFilePreviewTests(unittest.TestCase):
         with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
             previews.file_preview(make_config(), filename="benchy.gcode", output_path=existing, overwrite=True)
         self.assertEqual(existing.read_bytes(), self.png_preview)
+
+        # Relative output paths walk components from cwd without following symlinks.
+        orig_cwd = Path.cwd()
+        try:
+            import os
+            os.chdir(self.root)
+            with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
+                rel_res = previews.file_preview(
+                    cfg, filename="benchy.gcode", output_path=Path("real_dir/nested/rel.png")
+                )
+            self.assertEqual((self.root / "real_dir/nested/rel.png").read_bytes(), self.png_preview)
+            self.assertEqual(rel_res["output_path"], "real_dir/nested/rel.png")
+            with patch("kobra_lan.previews.MQTT") as mqtt_mock:
+                with self.assertRaises(previews.PreviewArgumentError):
+                    previews.file_preview(cfg, filename="benchy.gcode", output_path=Path("link_dir/nested/rel.png"))
+                mqtt_mock.assert_not_called()
+        finally:
+            os.chdir(orig_cwd)
 
     def test_empty_corrupt_oversized_and_unqualified_payloads_fail_without_leak(self):
         bad_crc_png = bytearray(self.png_preview)
@@ -291,6 +312,58 @@ class StoredFilePreviewTests(unittest.TestCase):
                 previews.file_preview(cfg, filename="benchy.gcode", output_path=out)
         self.assertEqual(FakePreviewMQTT.calls, [("info", "query", None, True)])
         self.assertFalse(out.exists())
+
+    def test_indexed_color_png_requires_valid_plte_before_idat(self):
+        ihdr = struct.pack("!IIBBBBB", 1, 1, 8, 3, 0, 0, 0)
+        idat = zlib.compress(b"\x00\x00")
+        no_plte = PNG_MAGIC + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b"")
+        plte_after_idat = (
+            PNG_MAGIC
+            + _png_chunk(b"IHDR", ihdr)
+            + _png_chunk(b"IDAT", idat)
+            + _png_chunk(b"PLTE", b"\x00\x00\x00")
+            + _png_chunk(b"IEND", b"")
+        )
+        bad_plte_len = (
+            PNG_MAGIC
+            + _png_chunk(b"IHDR", ihdr)
+            + _png_chunk(b"PLTE", b"\x00\x00")
+            + _png_chunk(b"IDAT", idat)
+            + _png_chunk(b"IEND", b"")
+        )
+        valid_indexed = (
+            PNG_MAGIC
+            + _png_chunk(b"IHDR", ihdr)
+            + _png_chunk(b"PLTE", b"\x10\x20\x30")
+            + _png_chunk(b"IDAT", idat)
+            + _png_chunk(b"IEND", b"")
+        )
+        cfg = make_config()
+        for label, raw_png in (
+            ("missing_plte", no_plte),
+            ("plte_after_idat", plte_after_idat),
+            ("bad_plte_len", bad_plte_len),
+        ):
+            with self.subTest(label=label):
+                FakePreviewMQTT.details_by_name["idx.gcode"] = {
+                    "filename": "idx.gcode",
+                    "file_details": {"png_image": base64.b64encode(raw_png).decode("ascii")},
+                }
+                out = self.root / f"{label}.png"
+                with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
+                    with self.assertRaises(ProtocolError):
+                        previews.file_preview(cfg, filename="idx.gcode", output_path=out)
+                self.assertFalse(out.exists())
+
+        FakePreviewMQTT.details_by_name["idx.gcode"] = {
+            "filename": "idx.gcode",
+            "file_details": {"png_image": base64.b64encode(valid_indexed).decode("ascii")},
+        }
+        good_out = self.root / "valid_indexed.png"
+        with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
+            result = previews.file_preview(cfg, filename="idx.gcode", output_path=good_out)
+        self.assertEqual((result["width"], result["height"]), (1, 1))
+        self.assertEqual(good_out.read_bytes(), valid_indexed)
 
 
 if __name__ == "__main__":

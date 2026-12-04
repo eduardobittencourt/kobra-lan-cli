@@ -434,6 +434,7 @@ class WatchProgress:
             self._emit_progress(info, project, state)
             return None
 
+        self._record_diagnostics(sanitize_storage(info), sanitize_network(info))
         latest_last_project = last_project_baseline(info.get("last_project"))
         if latest_last_project is not None and latest_last_project != self.initial_last_project:
             return self.result("unknown", "last_project_unattributed")

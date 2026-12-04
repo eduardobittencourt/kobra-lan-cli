@@ -542,10 +542,11 @@ ignored safely. When at least one storage or Wi-Fi scalar is captured during an
 active watch, the persisted `obs-*.json` file stores an optional sanitized
 `diagnostics` block (`storage`, `network`) alongside existing fields, while
 legacy observation files without `diagnostics` remain valid and untouched in
-`jobs list|info`. Because stock firmware `2.0.2.2`/`2.0.2.8` omits
+`jobs list|info`. Because stock firmware `2.0.2.8` omits
 `storage_total`, `storage_used`, and `wifi_signal` from all idle read-only
-queries, `status` remains strictly stateless (never reading `--state-dir`) and
-degrades idle `storage`/`network` fields cleanly to `null`; use `jobs info
+queries (and idle `status` on `2.0.2.2` likewise omits them), `status` remains
+strictly stateless (never reading `--state-dir`) and degrades idle
+`storage`/`network` fields cleanly to `null`; use `jobs info
 <observation-id>` for offline inspection of diagnostics captured during `print
 watch`.
 
@@ -908,7 +909,7 @@ Read-only firmware `2.0.2.8` preview and diagnostic telemetry probe on
 - Probing every read-only idle MQTT query (`info / query`, `info / net`,
   `status / query`, `print / query`, `print / getSliceParam`,
   `peripherie / query`, `light / query`, `multiColorBox / getInfo`,
-  `file / listLocal`) confirmed that stock firmware `2.0.2.8` (like `2.0.2.2`)
+  `file / listLocal`) confirmed that stock firmware `2.0.2.8`
   exposes no on-demand idle query returning `storage_total`, `storage_used`, or
   `wifi_signal`; those fields arrive only in unsolicited push-only
   `print/report` and `buried/report` MQTT events during print transitions.
