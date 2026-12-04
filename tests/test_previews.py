@@ -237,6 +237,8 @@ class StoredFilePreviewTests(unittest.TestCase):
             ("symlink dest with overwrite", dict(filename="benchy.gcode", output_path=link_file, overwrite=True)),
             ("symlink parent", dict(filename="benchy.gcode", output_path=link_dir / "out.png")),
             ("symlink ancestor", dict(filename="benchy.gcode", output_path=link_dir / "nested" / "out.png")),
+            ("absolute dotdot via symlink", dict(filename="benchy.gcode", output_path=Path(str(link_dir) + "/../real_dir/out.png"))),
+            ("absolute dotdot", dict(filename="benchy.gcode", output_path=Path(str(nested) + "/../out.png"))),
         )
         cfg = make_config()
         for label, kwargs in cases:
@@ -262,10 +264,11 @@ class StoredFilePreviewTests(unittest.TestCase):
                 )
             self.assertEqual((self.root / "real_dir/nested/rel.png").read_bytes(), self.png_preview)
             self.assertEqual(rel_res["output_path"], "real_dir/nested/rel.png")
-            with patch("kobra_lan.previews.MQTT") as mqtt_mock:
-                with self.assertRaises(previews.PreviewArgumentError):
-                    previews.file_preview(cfg, filename="benchy.gcode", output_path=Path("link_dir/nested/rel.png"))
-                mqtt_mock.assert_not_called()
+            for bad_rel in (Path("link_dir/nested/rel.png"), Path("real_dir/../real_dir/rel.png")):
+                with self.subTest(bad_rel=str(bad_rel)), patch("kobra_lan.previews.MQTT") as mqtt_mock:
+                    with self.assertRaises(previews.PreviewArgumentError):
+                        previews.file_preview(cfg, filename="benchy.gcode", output_path=bad_rel)
+                    mqtt_mock.assert_not_called()
         finally:
             os.chdir(orig_cwd)
 

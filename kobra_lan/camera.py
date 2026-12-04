@@ -960,6 +960,8 @@ def _validate_png_filename(name, label, error_cls):
 
 def _open_parent_nofollow(parent, label, error_cls):
     """Open parent directory by walking every component without following symlinks."""
+    if ".." in parent.parts:
+        raise error_cls(f"{label} --output must not contain parent-directory traversal ('..')")
     if parent.is_absolute():
         try:
             return open_directory(parent, create=False, require_private=False)
@@ -973,7 +975,7 @@ def _open_parent_nofollow(parent, label, error_cls):
             if component == ".":
                 continue
             safe_part = os.path.basename(component)
-            if not safe_part or safe_part != component:
+            if not safe_part or safe_part != component or safe_part == "..":
                 raise OSError("Invalid relative directory component")
             child = os.open(safe_part, DIRECTORY_FLAGS, dir_fd=fd)
             os.close(fd)
@@ -1003,6 +1005,8 @@ def _open_png_output_parent(output_path, *, overwrite=False, label="PNG", error_
     if not isinstance(output_path, (str, Path)) or not str(output_path).strip():
         raise error_cls(f"{label} --output must be a file path ending in .png")
     dest = Path(output_path)
+    if ".." in dest.parts:
+        raise error_cls(f"{label} --output must not contain parent-directory traversal ('..')")
     if dest.suffix.lower() != ".png":
         raise error_cls(f"{label} --output must end in .png")
     name = dest.name
