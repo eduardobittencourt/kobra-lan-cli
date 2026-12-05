@@ -1,6 +1,7 @@
 """Offline unit tests for read-only stored and active file PNG preview extraction."""
 import base64
 import hashlib
+import os
 from pathlib import Path
 import struct
 import tempfile
@@ -341,11 +342,36 @@ class StoredFilePreviewTests(unittest.TestCase):
             + _png_chunk(b"IDAT", idat)
             + _png_chunk(b"IEND", b"")
         )
+        rgb_ihdr = struct.pack("!IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+        rgb_idat = zlib.compress(b"\x00\x00\x00\x00")
+        dup_ihdr = (
+            PNG_MAGIC
+            + _png_chunk(b"IHDR", rgb_ihdr)
+            + _png_chunk(b"IHDR", rgb_ihdr)
+            + _png_chunk(b"IDAT", rgb_idat)
+            + _png_chunk(b"IEND", b"")
+        )
+        unknown_critical = (
+            PNG_MAGIC
+            + _png_chunk(b"IHDR", rgb_ihdr)
+            + _png_chunk(b"ABCD", b"")
+            + _png_chunk(b"IDAT", rgb_idat)
+            + _png_chunk(b"IEND", b"")
+        )
+        valid_ancillary = (
+            PNG_MAGIC
+            + _png_chunk(b"IHDR", rgb_ihdr)
+            + _png_chunk(b"tEXt", b"Comment\x00ok")
+            + _png_chunk(b"IDAT", rgb_idat)
+            + _png_chunk(b"IEND", b"")
+        )
         cfg = make_config()
         for label, raw_png in (
             ("missing_plte", no_plte),
             ("plte_after_idat", plte_after_idat),
             ("bad_plte_len", bad_plte_len),
+            ("duplicate_ihdr", dup_ihdr),
+            ("unknown_critical", unknown_critical),
         ):
             with self.subTest(label=label):
                 FakePreviewMQTT.details_by_name["idx.gcode"] = {
@@ -358,15 +384,50 @@ class StoredFilePreviewTests(unittest.TestCase):
                         previews.file_preview(cfg, filename="idx.gcode", output_path=out)
                 self.assertFalse(out.exists())
 
-        FakePreviewMQTT.details_by_name["idx.gcode"] = {
-            "filename": "idx.gcode",
-            "file_details": {"png_image": base64.b64encode(valid_indexed).decode("ascii")},
-        }
-        good_out = self.root / "valid_indexed.png"
-        with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
-            result = previews.file_preview(cfg, filename="idx.gcode", output_path=good_out)
-        self.assertEqual((result["width"], result["height"]), (1, 1))
-        self.assertEqual(good_out.read_bytes(), valid_indexed)
+        for label, raw_png in (("valid_indexed", valid_indexed), ("valid_ancillary", valid_ancillary)):
+            with self.subTest(label=label):
+                FakePreviewMQTT.details_by_name["idx.gcode"] = {
+                    "filename": "idx.gcode",
+                    "file_details": {"png_image": base64.b64encode(raw_png).decode("ascii")},
+                }
+                good_out = self.root / f"{label}.png"
+                with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
+                    result = previews.file_preview(cfg, filename="idx.gcode", output_path=good_out)
+                self.assertEqual((result["width"], result["height"]), (1, 1))
+                self.assertEqual(good_out.read_bytes(), raw_png)
+
+    def test_fifo_destination_and_mid_request_directory_swap_are_rejected(self):
+        cfg = make_config()
+        fifo_path = self.root / "pipe.png"
+        os.mkfifo(fifo_path)
+        for overwrite in (False, True):
+            with self.subTest(overwrite=overwrite), patch("kobra_lan.previews.MQTT") as mqtt_mock:
+                with self.assertRaises(previews.PreviewArgumentError):
+                    previews.file_preview(cfg, filename="benchy.gcode", output_path=fifo_path, overwrite=overwrite)
+                mqtt_mock.assert_not_called()
+        self.assertTrue(fifo_path.exists())
+
+        # Swap the validated output directory with a symlink during the MQTT request.
+        export_dir = self.root / "export"
+        export_dir.mkdir()
+        moved_dir = self.root / "moved"
+        victim_dir = self.root / "victim"
+        victim_dir.mkdir()
+        out = export_dir / "result.png"
+
+        class SwappingMQTT(FakePreviewMQTT):
+            def query(self, kind, action="query", data=None, *, require_fresh=False):
+                resp = super().query(kind, action=action, data=data, require_fresh=require_fresh)
+                if kind == "file" and action == "fileDetails":
+                    export_dir.rename(moved_dir)
+                    export_dir.symlink_to(victim_dir)
+                return resp
+
+        with patch("kobra_lan.previews.MQTT", SwappingMQTT):
+            with self.assertRaises(previews.PreviewArgumentError):
+                previews.file_preview(cfg, filename="benchy.gcode", output_path=out, overwrite=True)
+        self.assertEqual(list(victim_dir.iterdir()), [])
+        self.assertEqual(list(moved_dir.iterdir()), [])
 
 
 if __name__ == "__main__":

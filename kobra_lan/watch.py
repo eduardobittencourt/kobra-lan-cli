@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import re
+import socket
 import time
 import uuid
 
@@ -576,6 +577,13 @@ def _is_timeout_error(error):
     )
 
 
+def _wait_between_polls(client, wait, on_message):
+    if on_message is not None and isinstance(getattr(client, "sock", None), socket.socket):
+        client.drain_messages(wait, on_message=on_message)
+        return
+    time.sleep(wait)
+
+
 def observe(registry, config, name, timeout, on_report, *, on_target=None, on_message=None):
     """Deliver fresh qualified info to on_report until it returns a result or time expires."""
     deadline = time.monotonic() + timeout
@@ -597,7 +605,7 @@ def observe(registry, config, name, timeout, on_report, *, on_target=None, on_me
                     return result
                 left = deadline - time.monotonic()
                 if left > 0:
-                    time.sleep(min(POLL_INTERVAL, left))
+                    _wait_between_polls(client, min(POLL_INTERVAL, left), on_message)
     except MQTTClosed as error:
         raise ConnectionError("MQTT connection closed") from error
     except UnicodeDecodeError:

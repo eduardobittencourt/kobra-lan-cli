@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import re
+import select
 import socket
 import ssl
 import struct
@@ -240,6 +241,38 @@ class MQTT:
         lower = sent_timestamp - max_backward_skew_ms
         upper = int(time.time() * 1000) + 5000
         return lower <= stamp <= upper and (min_timestamp is None or stamp > min_timestamp)
+
+    def _wait_readable(self, end):
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            return False
+        if getattr(self.sock, "pending", lambda: 0)() > 0:
+            return True
+        ready, _, _ = select.select([self.sock], [], [], remaining)
+        return bool(ready)
+
+    def _read_next_push(self, end):
+        try:
+            return self._receive_query_message(end, require_fresh=False)
+        except MQTTFailure as error:
+            if error.code == "timeout":
+                return None
+            raise
+
+    def drain_messages(self, duration, *, on_message):
+        """Passively wait up to duration seconds, delivering non-retained push JSON to on_message."""
+        if duration <= 0:
+            return
+        if on_message is None or not isinstance(self.sock, socket.socket):
+            time.sleep(duration)
+            return
+        end = time.monotonic() + duration
+        if self.deadline is not None:
+            end = min(end, self.deadline)
+        while self._wait_readable(end):
+            message = self._read_next_push(end)
+            if message is not None and not message[2]:
+                on_message(message[0], message[1])
 
     def query(self, kind, action="query", data=None, *, require_fresh=False,
               max_backward_skew_ms=0, min_timestamp=None, on_message=None):

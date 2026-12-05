@@ -1,5 +1,6 @@
 """Offline unit tests for single-shot MQTT print lifecycle controls."""
 import json
+import socket
 import unittest
 from unittest.mock import Mock, patch
 
@@ -568,6 +569,26 @@ class MQTTQueryFreshnessTests(unittest.TestCase):
             )
         self.assertEqual(res_nf["data"]["state"], "free")
         self.assertEqual(observed_non_fresh, [("root/buried/report", {"data": {"wifi_signal": -44}})])
+
+    def test_drain_messages_captures_non_retained_pushes_between_queries_and_ignores_retained(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+        client = MQTT(config())
+        client.sock = left
+        observed = []
+        retained_header, retained_body = self.publish(
+            "root/buried/report", {"data": {"wifi_signal": -99}}, retained=True
+        )
+        fresh_header, fresh_body = self.publish(
+            "root/buried/report", {"data": {"storage_total": 4096, "storage_used": 768, "wifi_signal": -53}}
+        )
+        right.sendall(packet(retained_header, retained_body) + packet(fresh_header, fresh_body))
+        client.drain_messages(0.05, on_message=lambda topic, payload: observed.append((topic, payload)))
+        self.assertEqual(
+            observed,
+            [("root/buried/report", {"data": {"storage_total": 4096, "storage_used": 768, "wifi_signal": -53}})],
+        )
 
 
 class MQTTLightTests(unittest.TestCase):

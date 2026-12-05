@@ -510,6 +510,8 @@ def _consume_png_body_chunk(chunk_type, payload, idat_parts, idat_ended, seen_pl
             return None
         idat_parts.append(payload)
         return False, seen_plte
+    if (chunk_type[0] & 0x20) == 0:
+        return None
     return idat_ended or bool(idat_parts), seen_plte
 
 
@@ -997,6 +999,8 @@ def _check_existing_png_entry(parent_fd, safe_name, *, overwrite, label, error_c
         raise error_cls(f"{label} --output must not be a symbolic link")
     if stat.S_ISDIR(existing.st_mode):
         raise error_cls(f"{label} --output must be a file path, not a directory")
+    if not stat.S_ISREG(existing.st_mode):
+        raise error_cls(f"{label} --output must be a regular file")
     if not overwrite:
         raise error_cls(f"{label} output path already exists; pass --overwrite to replace it")
 

@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import stat
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 from kobra_lan.cli import main
 from kobra_lan.config import ProtocolError
-from kobra_lan.mqtt import MQTT, MQTTClosed, MQTTFailure, MQTTIOFailure, string
+from kobra_lan.mqtt import MQTT, MQTTClosed, MQTTFailure, MQTTIOFailure, packet, string
 from kobra_lan.profiles import Registry
 from kobra_lan.watch import WatchProgress, observe
 from test_client import config
@@ -1255,4 +1256,50 @@ class WatchCliTests(unittest.TestCase):
         self.assertEqual(
             saved["diagnostics"],
             {"storage": {"total_mb": 4096, "used_mb": 600}, "network": {"wifi_signal_dbm": -52}},
+        )
+
+    def test_push_arriving_between_queries_is_captured_before_deadline_in_telemetry_and_observation(self):
+        digest = hashlib.sha256(b"SyntheticDefault").hexdigest()
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+
+        real_client = MQTT(config(), timeout=2)
+        real_client.sock = left
+
+        def first_poll(kind, *, require_fresh=False, max_backward_skew_ms=0, min_timestamp=None, on_message=None):
+            # Deliver an unsolicited buried/report push AFTER query #1 finishes (while sleeping).
+            push = packet(
+                0x30,
+                string("anycubic/anycubicCloud/v1/printer/status/20030/SyntheticDefault/buried/report")
+                + json.dumps({"type": "buried", "data": {"storage_total": 4096, "storage_used": 888, "wifi_signal": -49}}).encode(),
+            )
+            right.sendall(push)
+            return {
+                "data": {
+                    **INFO, "deviceId": "SyntheticDefault", "state": "busy",
+                    "project": {"state": "printing", "task_id": "-1", "filename": "sample.gcode",
+                                "progress": 40, "curr_layer": 40, "total_layers": 100},
+                }
+            }
+
+        @contextmanager
+        def real_session(_cfg, *, deadline):
+            real_client.deadline = deadline
+            yield real_client
+
+        with patch.object(real_client, "query", side_effect=first_poll) as query_mock, \
+                patch("kobra_lan.watch.MQTT", side_effect=real_session), \
+                patch("kobra_lan.watch.POLL_INTERVAL", 2):
+            rendered, _ = self.invoke(["--json", "print", "watch", "--timeout", "1", "--quiet"], 0, return_stderr=True)
+        self.assertEqual(query_mock.call_count, 1)
+        env = json.loads(rendered)
+        self.assertEqual(env["result"]["reason"], "deadline_expired")
+        self.assertEqual(env["result"]["telemetry"]["storage"], {"total_mb": 4096, "used_mb": 888})
+        self.assertEqual(env["result"]["telemetry"]["network"], {"wifi_signal_dbm": -49})
+        obs_id = env["result"]["observation_id"]
+        saved = json.loads((self.state_dir / "observations" / digest[:16] / f"{obs_id}.json").read_text())
+        self.assertEqual(
+            saved["diagnostics"],
+            {"storage": {"total_mb": 4096, "used_mb": 888}, "network": {"wifi_signal_dbm": -49}},
         )
