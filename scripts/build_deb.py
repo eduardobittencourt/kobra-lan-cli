@@ -20,8 +20,8 @@ SOURCE_FILES = [
     "docs/releases.md", "docs/pairing-security-review.md", "docs/maintenance.md",
 ]
 MODULES = ["__init__", "camera", "cli", "cli_output", "completions", "config", "control", "delete_file", "discovery",
-           "filaments", "jobs", "light", "mqtt", "printer", "qualification", "start", "upload", "provisioning",
-           "pairing", "profiles", "diagnostics", "watch"]
+           "filaments", "jobs", "light", "mqtt", "previews", "printer", "qualification", "start", "upload",
+           "provisioning", "pairing", "profiles", "diagnostics", "watch"]
 DEBIAN_FILES = ["control", "rules", "source/format", "docs", "copyright", "kobra-lan.1", "manpages"]
 
 

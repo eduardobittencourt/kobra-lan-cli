@@ -1,5 +1,8 @@
 """Offline unit tests for single-shot MQTT print lifecycle controls."""
 import json
+import os
+import socket
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -499,6 +502,271 @@ class MQTTQueryFreshnessTests(unittest.TestCase):
                 patch.object(self.client, "receive", side_effect=lambda _: next(packets)):
             res = self.client.query("info", require_fresh=True, max_backward_skew_ms=5000)
         self.assertEqual(res["data"]["state"], "accepted_boundary")
+
+    def test_query_on_message_observes_non_retained_pushes_without_breaking_freshness_or_retained_rejection(self):
+        anchor_ms = 1700000020000
+        observed = []
+
+        def receive_fresh():
+            # Retained push must never reach on_message.
+            yield self.publish(
+                "root/buried/report",
+                {"type": "buried", "data": {"storage_total": 1000, "wifi_signal": -99}},
+                retained=True,
+            )
+            # Non-JSON and non-dict publishes are skipped cleanly.
+            yield (0x30, string("root/buried/report") + b"not-json")
+            yield (0x30, string("root/buried/report") + b"[1, 2]")
+            # Unsolicited non-retained buried & print pushes arrive before ACK.
+            yield self.publish(
+                "root/buried/report",
+                {"type": "buried", "data": {"storage_total": 4096, "storage_used": 512, "wifi_signal": -55}},
+            )
+            yield self.publish(
+                "root/print/report",
+                {"type": "print", "data": {"storage_used": 600}},
+            )
+            # Pre-ACK info report still rejected for query correlation.
+            yield self.info_report(timestamp=anchor_ms, state="pre_ack")
+            yield self.ack()
+            # Retained info report still rejected.
+            yield self.info_report(timestamp=anchor_ms, state="retained_info", retained=True)
+            yield self.info_report(timestamp=anchor_ms, state="printing")
+
+        packets = receive_fresh()
+        with patch("kobra_lan.mqtt.time.time", return_value=anchor_ms / 1000.0), \
+                patch.object(self.client, "receive", side_effect=lambda _: next(packets)):
+            res = self.client.query(
+                "info",
+                require_fresh=True,
+                on_message=lambda topic, payload: observed.append((topic, payload)),
+            )
+        self.assertEqual(res["data"]["state"], "printing")
+        topics = [topic for topic, _ in observed]
+        self.assertIn("root/buried/report", topics)
+        self.assertIn("root/print/report", topics)
+        # Retained buried push (-99) and retained info report must never be observed.
+        self.assertFalse(any(p.get("data", {}).get("wifi_signal") == -99 for _, p in observed))
+        self.assertFalse(any(p.get("data", {}).get("state") == "retained_info" for _, p in observed))
+
+        # Even with require_fresh=False, retained packets must never be passed to on_message.
+        self.client.sock.reset_mock()
+        observed_non_fresh = []
+
+        def receive_non_fresh():
+            request = sent_publish_payload(self.client.sock)
+            yield self.publish("root/buried/report", {"data": {"wifi_signal": -88}}, retained=True)
+            yield self.publish("root/buried/report", {"data": {"wifi_signal": -44}}, retained=False)
+            yield self.info_report(
+                timestamp=anchor_ms, state="free", msgid=request["msgid"], retained=True
+            )
+
+        packets_nf = receive_non_fresh()
+        with patch("kobra_lan.mqtt.time.time", return_value=anchor_ms / 1000.0), \
+                patch.object(self.client, "receive", side_effect=lambda _: next(packets_nf)):
+            res_nf = self.client.query(
+                "info",
+                require_fresh=False,
+                on_message=lambda topic, payload: observed_non_fresh.append((topic, payload)),
+            )
+        self.assertEqual(res_nf["data"]["state"], "free")
+        self.assertEqual(observed_non_fresh, [("root/buried/report", {"data": {"wifi_signal": -44}})])
+
+    def test_drain_messages_captures_non_retained_pushes_between_queries_and_ignores_retained(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+        client = MQTT(config())
+        client.sock = left
+        observed = []
+        retained_header, retained_body = self.publish(
+            "root/buried/report", {"data": {"wifi_signal": -99}}, retained=True
+        )
+        fresh_header, fresh_body = self.publish(
+            "root/buried/report", {"data": {"storage_total": 4096, "storage_used": 768, "wifi_signal": -53}}
+        )
+        right.sendall(packet(retained_header, retained_body) + packet(fresh_header, fresh_body))
+        client.drain_messages(0.05, on_message=lambda topic, payload: observed.append((topic, payload)))
+        self.assertEqual(
+            observed,
+            [("root/buried/report", {"data": {"storage_total": 4096, "storage_used": 768, "wifi_signal": -53}})],
+        )
+
+    def test_drain_messages_skips_retained_before_decode_and_ignores_deeply_nested_json(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+        client = MQTT(config())
+        client.sock = left
+        observed = []
+        deep_json = b"[" * 2000 + b"]" * 2000
+        retained_qos1_deep = packet(0x33, string("root/buried/report") + b"\x00\x07" + deep_json)
+        non_retained_deep = packet(0x30, string("root/buried/report") + deep_json)
+        fresh_header, fresh_body = self.publish(
+            "root/buried/report", {"data": {"storage_used": 512, "wifi_signal": -50}}
+        )
+        right.sendall(retained_qos1_deep + non_retained_deep + packet(fresh_header, fresh_body))
+        with patch("kobra_lan.mqtt.json.loads", wraps=json.loads) as loads_spy:
+            client.drain_messages(0.05, on_message=lambda topic, payload: observed.append((topic, payload)))
+        right.settimeout(0.5)
+        self.assertEqual(right.recv(4), packet(0x40, b"\x00\x07"))
+        self.assertEqual(loads_spy.call_count, 2)
+        self.assertEqual(
+            observed,
+            [("root/buried/report", {"data": {"storage_used": 512, "wifi_signal": -50}})],
+        )
+
+    def test_drain_messages_acknowledges_qos1_using_drain_deadline_not_expired_stage_deadline(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+        client = MQTT(config())
+        client.sock = left
+        # Simulate a previous query whose stage_deadline has already expired.
+        client.stage_deadline = time.monotonic() - 10
+        observed = []
+        qos1_header, qos1_body = self.publish(
+            "root/buried/report", {"data": {"storage_used": 640, "wifi_signal": -51}}, qos=1
+        )
+        right.sendall(packet(qos1_header, qos1_body))
+        client.drain_messages(0.05, on_message=lambda topic, payload: observed.append((topic, payload)))
+        right.settimeout(0.5)
+        puback = right.recv(4)
+        self.assertEqual(puback, packet(0x40, b"\x00\x05"))
+        self.assertEqual(
+            observed,
+            [("root/buried/report", {"data": {"storage_used": 640, "wifi_signal": -51}})],
+        )
+
+    def test_drain_messages_propagates_puback_sendall_timeout_to_abort_uncertain_session(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+
+        class FailingSendSock(socket.socket):
+            def sendall(self, data, flags=0):
+                raise TimeoutError("puback send stalled")
+
+        failing = FailingSendSock(fileno=os.dup(left.fileno()))
+        self.addCleanup(failing.close)
+        client = MQTT(config(), timeout=2)
+        client.sock = failing
+        qos1_header, qos1_body = self.publish(
+            "root/buried/report", {"data": {"storage_used": 640, "wifi_signal": -51}}, qos=1
+        )
+        right.sendall(packet(qos1_header, qos1_body))
+        observed = []
+        with self.assertRaises(TimeoutError):
+            client.drain_messages(0.05, on_message=lambda topic, payload: observed.append((topic, payload)))
+        self.assertEqual(observed, [])
+
+    def test_query_qos1_acknowledgement_remains_bounded_by_query_deadline(self):
+        client = MQTT(config(), timeout=1)
+        client.sock = Mock()
+        qos1_header, qos1_body = self.publish("root/buried/report", {"data": {"wifi_signal": -50}}, qos=1)
+        seen_deadlines = []
+        real_remaining = client.remaining
+
+        def capture_remaining(deadline=None):
+            seen_deadlines.append(deadline)
+            if deadline is not None and len(seen_deadlines) > 1:
+                raise client._timeout()
+            return real_remaining(deadline)
+
+        with patch.object(client, "receive", return_value=(qos1_header, qos1_body)), \
+                patch.object(client, "remaining", side_effect=capture_remaining):
+            with self.assertRaises(MQTTFailure) as ctx:
+                client.query("info")
+        self.assertEqual(ctx.exception.code, "timeout")
+        self.assertEqual(seen_deadlines[-1], client.stage_deadline)
+        self.assertEqual(client.sock.sendall.call_count, 1)
+
+    def test_drain_messages_preserves_partial_packet_for_next_query(self):
+        for split_at in (1, 2, 12):
+            with self.subTest(split_at=split_at):
+                left, right = socket.socketpair()
+                self.addCleanup(left.close)
+                self.addCleanup(right.close)
+                client = MQTT(config(), timeout=2)
+                client.sock = left
+                observed = []
+                push_header, push_body = self.publish(
+                    "root/buried/report", {"data": {"storage_total": 4096, "storage_used": 512, "wifi_signal": -48}}
+                )
+                raw_push = packet(push_header, push_body)
+                right.sendall(raw_push[:split_at])
+                client.drain_messages(0.03, on_message=lambda topic, payload: observed.append((topic, payload)))
+                self.assertEqual(observed, [])
+
+                # Next query completes the partial push and receives its own correlated report.
+                right.settimeout(1.0)
+                orig_sendall = left.sendall
+
+                def send_and_reply(data):
+                    orig_sendall(data)
+                    req_raw = right.recv(4096)
+                    req = json.loads(req_raw[req_raw.index(b"{"):])
+                    info_header, info_body = self.publish(
+                        "root/info/report",
+                        {"type": "info", "msgid": req["msgid"], "timestamp": req["timestamp"], "data": {"state": "free"}},
+                    )
+                    right.sendall(raw_push[split_at:] + packet(info_header, info_body))
+
+                with patch.object(client, "sock", wraps=left) as wrapped_sock:
+                    wrapped_sock.sendall.side_effect = send_and_reply
+                    res = client.query("info", on_message=lambda topic, payload: observed.append((topic, payload)))
+                self.assertEqual(res["data"]["state"], "free")
+                self.assertEqual(
+                    [topic for topic, _ in observed],
+                    ["root/buried/report", "root/info/report"],
+                )
+                self.assertEqual(
+                    observed[0][1],
+                    {"data": {"storage_total": 4096, "storage_used": 512, "wifi_signal": -48}},
+                )
+
+    def test_drain_messages_preserves_unacked_qos1_packet_when_ack_deadline_expires(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+        client = MQTT(config(), timeout=2)
+        client.sock = left
+        observed = []
+        qos1_header, qos1_body = self.publish(
+            "root/buried/report", {"data": {"storage_used": 900, "wifi_signal": -46}}, qos=1
+        )
+        right.sendall(packet(qos1_header, qos1_body))
+        with patch.object(client, "remaining", side_effect=client._timeout()):
+            client.drain_messages(0.05, on_message=lambda topic, payload: observed.append((topic, payload)))
+        self.assertEqual(observed, [])
+
+        # Next query pops the preserved QoS 1 packet, sends PUBACK, delivers once, and completes query.
+        right.settimeout(1.0)
+        orig_sendall = left.sendall
+        sent_packets = []
+
+        def send_and_reply(data):
+            orig_sendall(data)
+            sent_packets.append(data)
+            if len(sent_packets) == 1:
+                req_raw = right.recv(4096)
+                req = json.loads(req_raw[req_raw.index(b"{"):])
+                info_header, info_body = self.publish(
+                    "root/info/report",
+                    {"type": "info", "msgid": req["msgid"], "timestamp": req["timestamp"], "data": {"state": "free"}},
+                )
+                right.sendall(packet(info_header, info_body))
+
+        with patch.object(client, "sock", wraps=left) as wrapped_sock:
+            wrapped_sock.sendall.side_effect = send_and_reply
+            res = client.query("info", on_message=lambda topic, payload: observed.append((topic, payload)))
+        self.assertEqual(res["data"]["state"], "free")
+        self.assertEqual(right.recv(4), packet(0x40, b"\x00\x05"))
+        self.assertEqual(
+            [topic for topic, _ in observed],
+            ["root/buried/report", "root/info/report"],
+        )
+        self.assertEqual(observed[0][1], {"data": {"storage_used": 900, "wifi_signal": -46}})
 
 
 class MQTTLightTests(unittest.TestCase):

@@ -293,6 +293,14 @@ class QualificationRegistryTests(unittest.TestCase):
         self.assertFalse(q.is_light_hardware_validated(20030, None))
         self.assertFalse(q.is_light_hardware_validated(True, "2.0.2.8"))
 
+        self.assertTrue(q.KOBRA_X.preview_hardware_validated)
+        self.assertFalse(q.is_preview_hardware_validated(20030, "2.0.2.2"))
+        self.assertTrue(q.is_preview_hardware_validated(20030, "2.0.2.8"))
+        self.assertFalse(q.is_preview_hardware_validated(20030, "2.0.2.3"))
+        self.assertFalse(q.is_preview_hardware_validated(20031, "2.0.2.8"))
+        self.assertFalse(q.is_preview_hardware_validated(20030, None))
+        self.assertFalse(q.is_preview_hardware_validated(True, "2.0.2.8"))
+
         default_profile = q.PrinterQualification(
             model_id=99999,
             model_name="Synthetic",
@@ -308,6 +316,7 @@ class QualificationRegistryTests(unittest.TestCase):
         self.assertFalse(default_profile.camera_hardware_validated)
         self.assertFalse(default_profile.discovery_hardware_validated)
         self.assertFalse(default_profile.light_hardware_validated)
+        self.assertFalse(default_profile.preview_hardware_validated)
 
 
 if __name__ == "__main__":

@@ -32,6 +32,7 @@ from .filaments import inspect_gcode_filaments, list_slots
 from .jobs import DEFAULT_LIMIT, KINDS, MAX_LIMIT, job_info, list_jobs, valid_record_id
 from .light import light_status, set_light
 from .mqtt import MQTT, validate_delete_filename
+from .previews import PREVIEW_KINDS, PreviewArgumentError, file_preview, validate_preview_request
 from .printer import snapshot, file_details, safe_file_details, list_files
 from .upload import describe, execute
 from .start import start, valid_attempt_id
@@ -45,6 +46,7 @@ from .qualification import (
     is_delete_hardware_validated,
     is_discovery_hardware_validated,
     is_light_hardware_validated,
+    is_preview_hardware_validated,
     is_valid_onboard_slot,
     onboard_topology,
 )
@@ -69,6 +71,8 @@ class Parser(argparse.ArgumentParser):
                 prog = f"{prog} camera {parsed.camera_command}"
             elif getattr(parsed, "command", None) == "light" and parsed.light_command in ("status", "on", "off"):
                 prog = f"{prog} light {parsed.light_command}"
+            elif getattr(parsed, "command", None) == "files" and parsed.files_command == "preview":
+                prog = f"{prog} files preview"
             elif getattr(parsed, "command", None) == "printer" and parsed.printer_command == "discover":
                 prog = f"{prog} printer discover"
             self.error("Unrecognized arguments", prog=prog)
@@ -85,6 +89,8 @@ class Parser(argparse.ArgumentParser):
             "kobra-lan camera": "; choose status, snapshot, or pipe",
             "kobra-lan camera snapshot": f"; supply --output PATH (.jpg, .jpeg, or .png) and optional --timeout (1 to {MAX_SNAPSHOT_TIMEOUT})",
             "kobra-lan camera pipe": f"; --timeout accepts 1 to {MAX_PIPE_TIMEOUT} and --max-bytes accepts 1 to {MAX_PIPE_BYTES}",
+            "kobra-lan files": "; choose list, info, preview, upload, or delete",
+            "kobra-lan files preview": "; supply a stored filename or --active, plus --output PATH (.png) and optional --kind preview|thumbnail",
             "kobra-lan files upload": "; review first with kobra-lan gcode inspect",
             "kobra-lan files delete": "; find a root filename with kobra-lan files list and supply --execute",
             "kobra-lan print plan": ". Supply --slot-map PAINT_INDEX=SLOT for each G-code paint index.",
@@ -206,6 +212,7 @@ def build_parser():
     discovery_validated = _hardware_validation_summary(is_discovery_hardware_validated)
     light_validated = _hardware_validation_summary(is_light_hardware_validated)
     camera_validated = _hardware_validation_summary(is_camera_hardware_validated)
+    preview_validated = _hardware_validation_summary(is_preview_hardware_validated)
     control_validated = _hardware_validation_summary(is_control_hardware_validated)
     delete_validated = _hardware_validation_summary(is_delete_hardware_validated)
     parser = Parser(prog="kobra-lan", description="Direct Kobra X LAN client; global options precede commands")
@@ -332,13 +339,28 @@ def build_parser():
                    help=f"Optional raw byte cap (1 to {MAX_PIPE_BYTES})")
     p.add_argument("--no-start-capture", action="store_true",
                    help="Fail instead of falling back to MQTT video/startCapture when direct stream read fails")
-    p = sub.add_parser("files", help="Inspect storage, upload, or delete a stored file",
-                       description="list/info are read-only. upload requires a reviewed hash and --execute. "
+    p = sub.add_parser("files", help="Inspect storage, extract previews, upload, or delete a stored file",
+                       description="list, info, and preview are read-only. upload requires a reviewed hash and --execute. "
                                    "Experimental delete requires an idle printer and --execute.")
     files = p.add_subparsers(dest="files_command", required=True)
     files.add_parser("list", help="List printer storage; read-only")
     p = files.add_parser("info", help="Read remote metadata; no upload")
     p.add_argument("name")
+    p = files.add_parser(
+        "preview",
+        help="Extract embedded PNG preview or thumbnail for a stored or active file; read-only",
+        description=f"Read-only embedded PNG preview/thumbnail extraction on {QUALIFICATION_SUMMARY} "
+                    f"(hardware_preview_validated: {preview_validated}). Runs over one pinned MQTT session "
+                    "with no external image binaries, no printer mutations, and no --state-dir writes. "
+                    "Supply either a stored filename or --active (mutually exclusive).",
+    )
+    p.add_argument("name", nargs="?", help="Stored root filename from files list (mutually exclusive with --active)")
+    p.add_argument("--active", action="store_true", help="Extract preview for the currently active print job")
+    p.add_argument("--kind", choices=list(PREVIEW_KINDS), default="preview",
+                   help="Image kind: preview (png_image with thumbnail fallback) or thumbnail (default: preview)")
+    p.add_argument("--output", type=Path, required=True, metavar="PATH",
+                   help="Destination .png path (refuses symlinks and existing files without --overwrite)")
+    p.add_argument("--overwrite", action="store_true", help="Replace an existing regular destination file atomically")
     p = files.add_parser("upload", help="Upload reviewed bytes once; never starts a print")
     p.add_argument("file", type=Path)
     p.add_argument("--name")
@@ -471,6 +493,17 @@ def main(argv=None):
                 validate_snapshot_request(args.output, timeout=args.timeout, overwrite=args.overwrite)
             except CameraArgumentError as error:
                 raise ArgumentFailure(str(error)) from None
+        if args.command == "files" and args.files_command == "preview":
+            try:
+                validate_preview_request(
+                    filename=args.name,
+                    active=args.active,
+                    kind=args.kind,
+                    output_path=args.output,
+                    overwrite=args.overwrite,
+                )
+            except PreviewArgumentError as error:
+                raise ArgumentFailure(str(error)) from None
         if args.command == "files" and args.files_command == "upload":
             if not re.fullmatch(r"[0-9a-fA-F]{64}", args.sha256):
                 raise ArgumentFailure("Upload requires a full --sha256 from gcode inspect and --execute")
@@ -561,7 +594,7 @@ def main(argv=None):
             result = {**result, **inspect_gcode_filaments(data), "dry_run": True}
         elif watch is not None:
             result = observe(registry, args.config, args.selected_printer, args.timeout,
-                             watch.update, on_target=watch.bind_device)
+                             watch.update, on_target=watch.bind_device, on_message=watch.observe_push)
             if result is None:
                 result = watch.result("unknown", "deadline_expired")
             result = watch.record(result, args.state_dir)
@@ -642,6 +675,15 @@ def _operate_files(args, config):
     if args.files_command == "info":
         with MQTT(config) as client:
             return safe_file_details(file_details(client, args.name))
+    if args.files_command == "preview":
+        return file_preview(
+            config,
+            filename=args.name,
+            active=args.active,
+            kind=args.kind,
+            output_path=args.output,
+            overwrite=args.overwrite,
+        )
     if args.files_command == "delete":
         return delete_file(config, args.name, args.state_dir)
     if not args.sha256:

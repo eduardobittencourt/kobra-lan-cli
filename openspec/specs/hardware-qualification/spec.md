@@ -7,18 +7,18 @@ Maintain one authoritative hardware qualification definition and a published com
 ## Requirements
 
 ### Requirement: Authoritative hardware qualification definitions
-The CLI SHALL derive qualified printer identity, firmware, slicer markers, and onboard filament-box topology from one authoritative qualification definition across discovery, pairing, profiles, diagnostics, status, slots, chamber light control, camera, upload, planning, start, lifecycle controls, and file deletion. Unqualified targets SHALL remain rejected with existing exit codes and safe errors (while `printer discover` marks them `qualified_model: false`).
+The CLI SHALL derive qualified printer identity, firmware, slicer markers, and onboard filament-box topology from one authoritative qualification definition across discovery, pairing, profiles, diagnostics, status, slots, chamber light control, camera, file previews, upload, planning, start, lifecycle controls, and file deletion. Unqualified targets SHALL remain rejected with existing exit codes and safe errors (while `printer discover` marks them `qualified_model: false`).
 
 #### Scenario: Qualified target passes every operation consistently
-- **WHEN** synthetic discovery, provisioning, pairing, diagnostics, slots, light status/on/off, camera status/snapshot/pipe, upload, print plan, print start, print control, and file deletion run against Kobra X model `20030` reporting `"Anycubic Kobra X"` and qualified firmware (`"2.0.2.2"` or `"2.0.2.8"`) with the onboard four-slot box (`id: -1`, indices `0..3`)
+- **WHEN** synthetic discovery, provisioning, pairing, diagnostics, slots, light status/on/off, camera status/snapshot/pipe, file preview extraction, upload, print plan, print start, print control, and file deletion run against Kobra X model `20030` reporting `"Anycubic Kobra X"` and qualified firmware (`"2.0.2.2"` or `"2.0.2.8"`) with the onboard four-slot box (`id: -1`, indices `0..3`)
 - **THEN** every operation accepts or qualifies the target using the same centralized qualification rules without weakening existing safety or trust checks
 
 #### Scenario: Unqualified model, firmware, or topology fails consistently
 - **WHEN** a synthetic response reports an unqualified model ID, model name, firmware version, slicer profile marker, or non-onboard filament box topology
-- **THEN** provisioning, config loading, profile validation, diagnostics, and operational commands (including `light status|on|off` and `camera status|snapshot|pipe`) reject the target with exit 2 (`validation_failed` or compatibility failure) without mutating printer or local state, and `printer discover` labels the candidate `qualified_model: false`
+- **THEN** provisioning, config loading, profile validation, diagnostics, and operational commands (including `light status|on|off`, `camera status|snapshot|pipe`, and `files preview`) reject the target with exit 2 (`validation_failed` or compatibility failure) without mutating printer or local state, and `printer discover` labels the candidate `qualified_model: false`
 
 ### Requirement: Centralized per-operation hardware validation flags
-The CLI SHALL compute `hardware_discovery_validated`, `hardware_start_validated`, `hardware_control_validated`, `hardware_delete_validated`, `hardware_camera_validated`, and `hardware_light_validated` from one centralized qualification registry tied to qualified model and firmware records. Observed boundaries SHALL remain conservative and never infer validation for unobserved materials, preparation combinations, topologies, operations, models, or firmwares.
+The CLI SHALL compute `hardware_discovery_validated`, `hardware_start_validated`, `hardware_control_validated`, `hardware_delete_validated`, `hardware_camera_validated`, `hardware_light_validated`, and `hardware_preview_validated` from one centralized qualification registry tied to qualified model and firmware records. Observed boundaries SHALL remain conservative and never infer validation for unobserved materials, preparation combinations, topologies, operations, models, or firmwares.
 
 #### Scenario: Discovery hardware validation reflects recorded evidence
 - **WHEN** `printer discover` builds its result using centralized qualification rules for Kobra X model `20030` / firmware `2.0.2.2`
@@ -40,13 +40,17 @@ The CLI SHALL compute `hardware_discovery_validated`, `hardware_start_validated`
 - **WHEN** `light status`, `light on`, or `light off` (or other hardware-validated operations) builds results on Kobra X model `20030` across qualified firmwares `2.0.2.2` and `2.0.2.8`
 - **THEN** `is_light_hardware_validated(20030, "2.0.2.8")` returns `True` (backed by 2026-11-28 live transitions and optical confirmation) while `is_light_hardware_validated(20030, "2.0.2.2")` returns `False`, and `2.0.2.8` never inherits `start`, `control`, `delete`, or `discovery` hardware-validation flags recorded only on `2.0.2.2`
 
+#### Scenario: Preview hardware validation reflects recorded per-firmware evidence only
+- **WHEN** `files preview` evaluates `is_preview_hardware_validated` on Kobra X model `20030` across qualified firmwares `2.0.2.2` and `2.0.2.8`
+- **THEN** `is_preview_hardware_validated(20030, "2.0.2.8")` returns `True` (backed by 2026-12-04 live verification of populated 512x512 `png_image` and 260x260 `thumbnail` payloads from `file / fileDetails`), while `is_preview_hardware_validated(20030, "2.0.2.2")` returns `False` and unqualified models or firmwares return `False`
+
 ### Requirement: Published and packaged compatibility matrix
 The project SHALL maintain `docs/compatibility.md` separating implemented, offline-validated, and hardware-observed evidence across models, firmwares, slicers, topologies, slots, materials, preparation flags, CLI operations, and host platforms, indexed from docs and checked in packaging. Host-platform rows SHALL distinguish Linux `amd64` and macOS `arm64` offline CI and read-only LAN evidence from untested mutating runs, unqualified platforms, and unpublished channels.
 
 #### Scenario: Compatibility matrix distinguishes evidence tiers
 - **WHEN** an operator reads `docs/compatibility.md`
-- **THEN** every row (including materials, slot-mapping classes, preparation flags, `printer discover`, `light status|on|off`, enriched `status`/`slots list`/`print watch` telemetry, camera commands, and macOS `arm64` host platform) separates implementation status, offline test coverage, and live hardware evidence without inferring support for untested operations, untested materials, untested preparation combinations, mutating macOS runs, non-Next slicers, external ACE units, or unpublished distribution channels
+- **THEN** every row (including `files preview`, `files info` preview flags, push-only `storage`/`wifi_signal` boundaries across idle `status` vs `print watch`/`jobs info`, `light status|on|off`, camera commands, and macOS `arm64` host platform) separates implementation status, offline test coverage, and live hardware evidence without inferring support for untested operations or claiming idle on-demand storage/Wi-Fi queries where firmware does not expose them
 
 #### Scenario: New module and documentation stay synchronized with packaging allowlists
 - **WHEN** Python sdist/wheel and Debian package allowlist checks inspect the repository and built archives
-- **THEN** all shipped modules (including `kobra_lan/light.py`) and `docs/compatibility.md` remain synchronized with the allowlists and all relative Markdown links resolve within shipped documentation
+- **THEN** all shipped modules (including `kobra_lan/previews.py` and `kobra_lan/light.py`) and `docs/compatibility.md` remain synchronized with the allowlists and all relative Markdown links resolve within shipped documentation

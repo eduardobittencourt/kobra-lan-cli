@@ -9,9 +9,12 @@ from kobra_lan.cli import main
 from kobra_lan.config import ProtocolError
 from kobra_lan.mqtt import MQTT, MQTTClosed, MQTTFailure
 from kobra_lan.printer import (
+    safe_file_details,
     sanitize_fans,
+    sanitize_network,
     sanitize_peripherals,
     sanitize_print_speed,
+    sanitize_storage,
     sanitize_temp,
     sanitized,
     snapshot,
@@ -28,6 +31,9 @@ def active_info_payload():
         "fan_speed_pct": 80,
         "aux_fan_speed_pct": 40,
         "print_speed_mode": 2,
+        "storage_total": 4096,
+        "storage_used": 1024.5,
+        "wifi_signal": -58,
         "temp": {
             "curr_nozzle_temp": 220,
             "target_nozzle_temp": 220,
@@ -126,6 +132,8 @@ class PrinterTelemetryTests(unittest.TestCase):
             result["peripherals"],
             {"camera_present": True, "multi_color_box_present": True, "usb_disk_present": False},
         )
+        self.assertEqual(result["storage"], {"total_mb": 4096, "used_mb": 1024.5})
+        self.assertEqual(result["network"], {"wifi_signal_dbm": -58})
         self.assertEqual(result["print"]["remain_time"], 18)
         self.assertEqual(result["print"]["print_time"], 14)
         self.assertEqual(result["print"]["supplies_usage"], 12.75)
@@ -151,6 +159,9 @@ class PrinterTelemetryTests(unittest.TestCase):
             result["peripherals"],
             {"camera_present": True, "multi_color_box_present": True, "usb_disk_present": True},
         )
+        self.assertEqual(result["storage"], {"total_mb": None, "used_mb": None})
+        self.assertEqual(result["network"], {"wifi_signal_dbm": None})
+        self.assertEqual(self.client.query.call_count, 3)
 
     def test_snapshot_secondary_queries_degrade_safely_without_breaking_status(self):
         # Light query rejected, peripherie still queried and succeeds.
@@ -200,6 +211,35 @@ class PrinterTelemetryTests(unittest.TestCase):
             sanitize_peripherals({"camera": True, "multiColorBox": 2, "udisk": "1", "mount_path": "/secret"}),
             {"camera_present": None, "multi_color_box_present": None, "usb_disk_present": None},
         )
+        self.assertEqual(sanitize_storage({"storage_total": 4096, "storage_used": 512.25}),
+                         {"total_mb": 4096, "used_mb": 512.25})
+        self.assertEqual(sanitize_storage({"storage_total": 0, "storage_used": 0.0}),
+                         {"total_mb": 0, "used_mb": 0.0})
+        for bad_storage in (
+            None,
+            "not-a-dict",
+            {"storage_total": True, "storage_used": False},
+            {"storage_total": -1, "storage_used": -0.5},
+            {"storage_total": float("nan"), "storage_used": float("inf")},
+            {"storage_total": 10_000_001, "storage_used": "500"},
+        ):
+            with self.subTest(bad_storage=bad_storage):
+                self.assertEqual(sanitize_storage(bad_storage), {"total_mb": None, "used_mb": None})
+        self.assertEqual(sanitize_network({"wifi_signal": -120}), {"wifi_signal_dbm": -120})
+        self.assertEqual(sanitize_network({"wifi_signal": 0}), {"wifi_signal_dbm": 0})
+        self.assertEqual(sanitize_network({"wifi_signal": -62}), {"wifi_signal_dbm": -62})
+        for bad_net in (
+            None,
+            "not-a-dict",
+            {"wifi_signal": True},
+            {"wifi_signal": False},
+            {"wifi_signal": -121},
+            {"wifi_signal": 1},
+            {"wifi_signal": -55.5},
+            {"wifi_signal": "-55"},
+        ):
+            with self.subTest(bad_net=bad_net):
+                self.assertEqual(sanitize_network(bad_net), {"wifi_signal_dbm": None})
         self.assertEqual(
             sanitize_temp({
                 "curr_nozzle_temp": True,
@@ -263,6 +303,8 @@ class PrinterTelemetryTests(unittest.TestCase):
                 self.assertEqual(envelope["result"]["print_speed"], {"mode": 2, "label": "standard"})
                 self.assertEqual(envelope["result"]["light"]["state"], "on")
                 self.assertEqual(envelope["result"]["peripherals"]["usb_disk_present"], False)
+                self.assertEqual(envelope["result"]["storage"], {"total_mb": 4096, "used_mb": 1024.5})
+                self.assertEqual(envelope["result"]["network"], {"wifi_signal_dbm": -58})
                 self.assertEqual(envelope["result"]["print"]["remain_time"], 18)
             else:
                 text = out.getvalue()
@@ -270,6 +312,41 @@ class PrinterTelemetryTests(unittest.TestCase):
                 self.assertIn("Label: standard", text)
                 self.assertIn("Remain time: 18", text)
                 self.assertIn("Usb disk present: no", text)
+                self.assertIn("Total mb: 4096", text)
+                self.assertIn("Wifi signal dbm: -58", text)
+
+    def test_safe_file_details_reports_preview_presence_without_base64_leak(self):
+        secret_png = "iVBORw0KGgoAAAANSUhEUg_SECRET_PNG"
+        secret_thumb = "iVBORw0KGgoAAAANSUhEUg_SECRET_THUMB"
+        cleaned = safe_file_details({
+            "filename": "benchy.gcode",
+            "file_details": {
+                "file_size": 12345,
+                "layer_count": 100,
+                "printer_model": "Anycubic Kobra X",
+                "png_image": secret_png,
+                "thumbnail": secret_thumb,
+                "svg_image": "<svg>SECRET_SVG</svg>",
+            },
+        })
+        self.assertEqual(cleaned["filename"], "benchy.gcode")
+        self.assertEqual(cleaned["file_size"], 12345)
+        self.assertEqual(cleaned["previews"], {"preview_present": True, "thumbnail_present": True})
+        serialized = json.dumps(cleaned)
+        for forbidden in (secret_png, secret_thumb, "SECRET_SVG", "png_image", "thumbnail\"", "svg_image"):
+            self.assertNotIn(forbidden, serialized)
+
+        empty = safe_file_details({
+            "filename": "plain.gcode",
+            "file_details": {"png_image": "   ", "thumbnail": "", "file_size": 50},
+        })
+        self.assertEqual(empty["previews"], {"preview_present": False, "thumbnail_present": False})
+
+        mixed = safe_file_details({
+            "filename": "half.gcode",
+            "file_details": {"png_image": None, "thumbnail": 12345},
+        })
+        self.assertEqual(mixed["previews"], {"preview_present": False, "thumbnail_present": False})
 
 
 if __name__ == "__main__":

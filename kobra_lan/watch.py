@@ -5,13 +5,21 @@ import math
 import os
 from pathlib import Path
 import re
+import socket
 import time
 import uuid
 
 from .cli_output import safe_text
 from .config import ProtocolError
 from .mqtt import MQTT, MQTTClosed, MQTTFailure, MQTTIOFailure, TASKID_RE
-from .printer import payload_data, sanitize_fans, sanitize_print_speed, sanitize_temp
+from .printer import (
+    payload_data,
+    sanitize_fans,
+    sanitize_network,
+    sanitize_print_speed,
+    sanitize_storage,
+    sanitize_temp,
+)
 from .profiles import open_directory
 from .qualification import info_compatibility_issue
 from .upload import atomic_json_at
@@ -162,16 +170,39 @@ class WatchProgress:
         self.max_layer = None
         self.observed_total_layers = None
         self.last_telemetry = None
+        self.last_diagnostics = None
         self._on_progress = on_progress
         self._last_progress_key = None
 
     def bind_device(self, config):
         self.device_digest = hashlib.sha256(config.printer_id.encode()).hexdigest()
 
+    def _telemetry_summary(self):
+        if self.last_telemetry is None and self.last_diagnostics is None:
+            return None
+        base = self.last_telemetry or {
+            "temp": {},
+            "fans": {"part_pct": None, "aux_pct": None},
+            "print_speed": {"mode": None, "label": None},
+        }
+        diag = self.last_diagnostics or {
+            "storage": {"total_mb": None, "used_mb": None},
+            "network": {"wifi_signal_dbm": None},
+        }
+        return {
+            "temp": dict(base["temp"]),
+            "fans": dict(base["fans"]),
+            "print_speed": dict(base["print_speed"]),
+            "storage": dict(diag["storage"]),
+            "network": dict(diag["network"]),
+        }
+
     def result(self, outcome, reason):
         out = {"outcome": outcome, "reason": reason, **(self.last or {})}
-        if self.last_telemetry is not None:
-            out["telemetry"] = self.last_telemetry
+        if self.last is not None:
+            telemetry = self._telemetry_summary()
+            if telemetry is not None:
+                out["telemetry"] = telemetry
         return out
 
     def partial(self, reason):
@@ -191,6 +222,7 @@ class WatchProgress:
             self.initial_filename,
             result,
             observation_id=self.observation_id,
+            diagnostics=self.last_diagnostics,
         )
         if observation_id is None:
             return {**result, "observation_recorded": False}
@@ -218,7 +250,41 @@ class WatchProgress:
         if total is not None and self.observed_total_layers is None:
             self.observed_total_layers = total
 
+    def _record_diagnostics(self, storage, network):
+        if (storage["total_mb"] is None
+                and storage["used_mb"] is None
+                and network["wifi_signal_dbm"] is None):
+            return
+        prev = self.last_diagnostics or {
+            "storage": {"total_mb": None, "used_mb": None},
+            "network": {"wifi_signal_dbm": None},
+        }
+        self.last_diagnostics = {
+            "storage": {
+                "total_mb": storage["total_mb"] if storage["total_mb"] is not None else prev["storage"]["total_mb"],
+                "used_mb": storage["used_mb"] if storage["used_mb"] is not None else prev["storage"]["used_mb"],
+            },
+            "network": {
+                "wifi_signal_dbm": (
+                    network["wifi_signal_dbm"]
+                    if network["wifi_signal_dbm"] is not None
+                    else prev["network"]["wifi_signal_dbm"]
+                ),
+            },
+        }
+
+    def observe_push(self, topic, payload):
+        """Passively extract validated storage/network scalars from non-retained push messages."""
+        if not isinstance(topic, str) or not isinstance(payload, dict):
+            return
+        if not topic.endswith(("/print/report", "/buried/report", "/buried")):
+            return
+        data = payload.get("data")
+        source = data if isinstance(data, dict) else payload
+        self._record_diagnostics(sanitize_storage(source), sanitize_network(source))
+
     def _record_telemetry(self, info):
+        self._record_diagnostics(sanitize_storage(info), sanitize_network(info))
         temp = sanitize_temp(info.get("temp"))
         fans = sanitize_fans(info)
         print_speed = sanitize_print_speed(info)
@@ -369,6 +435,7 @@ class WatchProgress:
             self._emit_progress(info, project, state)
             return None
 
+        self._record_diagnostics(sanitize_storage(info), sanitize_network(info))
         latest_last_project = last_project_baseline(info.get("last_project"))
         if latest_last_project is not None and latest_last_project != self.initial_last_project:
             return self.result("unknown", "last_project_unattributed")
@@ -413,7 +480,37 @@ class WatchProgress:
         return None
 
 
-def persist_observation(state_dir, device_digest, observed_at, observed_filename, result, *, observation_id=None):
+def _sanitize_persisted_diagnostics(diagnostics):
+    if not isinstance(diagnostics, dict):
+        return None
+    storage = diagnostics.get("storage")
+    network = diagnostics.get("network")
+    if not isinstance(storage, dict) or not isinstance(network, dict):
+        return None
+    clean_storage = sanitize_storage({
+        "storage_total": storage.get("total_mb"),
+        "storage_used": storage.get("used_mb"),
+    })
+    clean_network = sanitize_network({
+        "wifi_signal": network.get("wifi_signal_dbm"),
+    })
+    if (clean_storage["total_mb"] is None
+            and clean_storage["used_mb"] is None
+            and clean_network["wifi_signal_dbm"] is None):
+        return None
+    return {"storage": clean_storage, "network": clean_network}
+
+
+def persist_observation(
+    state_dir,
+    device_digest,
+    observed_at,
+    observed_filename,
+    result,
+    *,
+    observation_id=None,
+    diagnostics=None,
+):
     """Atomically store one sanitized private watch observation under state_dir."""
     if (not state_dir or not isinstance(device_digest, str)
             or re.fullmatch(r"[a-f0-9]{64}", device_digest) is None
@@ -438,6 +535,9 @@ def persist_observation(state_dir, device_digest, observed_at, observed_filename
     for field in ("progress", "current_layer", "total_layers"):
         if field in result:
             record[field] = result[field]
+    clean_diag = _sanitize_persisted_diagnostics(diagnostics)
+    if clean_diag is not None:
+        record["diagnostics"] = clean_diag
     directory = Path(state_dir) / "observations" / device_digest[:16]
     try:
         directory_fd = open_directory(directory, create=True, require_private=True)
@@ -452,7 +552,39 @@ def persist_observation(state_dir, device_digest, observed_at, observed_filename
     return observation_id
 
 
-def observe(registry, config, name, timeout, on_report, *, on_target=None):
+def _poll_qualified_info(client, cfg, last_timestamp, on_message):
+    query_kwargs = {
+        "require_fresh": True,
+        "max_backward_skew_ms": WATCH_BACKWARD_SKEW_MS,
+        "min_timestamp": last_timestamp,
+    }
+    if on_message is not None:
+        query_kwargs["on_message"] = on_message
+    report = client.query("info", **query_kwargs)
+    info = payload_data(report)
+    if info_compatibility_issue(cfg.type_id, cfg.printer_id, info):
+        raise ProtocolError("Fresh status could not establish qualified Kobra X identity and firmware")
+    stamp = report.get("timestamp") if isinstance(report, dict) else None
+    next_timestamp = stamp if type(stamp) in (int, float) else last_timestamp
+    return info, next_timestamp
+
+
+def _is_timeout_error(error):
+    return (
+        isinstance(error, TimeoutError)
+        or (isinstance(error, MQTTFailure) and error.code == "timeout")
+        or (isinstance(error, MQTTIOFailure) and error.timed_out)
+    )
+
+
+def _wait_between_polls(client, wait, on_message):
+    if on_message is not None and isinstance(getattr(client, "sock", None), socket.socket):
+        client.drain_messages(wait, on_message=on_message)
+        return
+    time.sleep(wait)
+
+
+def observe(registry, config, name, timeout, on_report, *, on_target=None, on_message=None):
     """Deliver fresh qualified info to on_report until it returns a result or time expires."""
     deadline = time.monotonic() + timeout
     last_timestamp = None
@@ -464,34 +596,21 @@ def observe(registry, config, name, timeout, on_report, *, on_target=None):
                 client = session.enter_context(MQTT(cfg, deadline=deadline))
 
             while time.monotonic() < deadline:
-                report = client.query(
-                    "info",
-                    require_fresh=True,
-                    max_backward_skew_ms=WATCH_BACKWARD_SKEW_MS,
-                    min_timestamp=last_timestamp,
-                )
-                info = payload_data(report)
+                info, next_timestamp = _poll_qualified_info(client, cfg, last_timestamp, on_message)
                 if time.monotonic() >= deadline:
                     break
-                if info_compatibility_issue(cfg.type_id, cfg.printer_id, info):
-                    raise ProtocolError("Fresh status could not establish qualified Kobra X identity and firmware")
-                stamp = report.get("timestamp") if isinstance(report, dict) else None
-                if type(stamp) in (int, float):
-                    last_timestamp = stamp
+                last_timestamp = next_timestamp
                 result = on_report(info)
                 if result is not None:
                     return result
                 left = deadline - time.monotonic()
                 if left > 0:
-                    time.sleep(min(POLL_INTERVAL, left))
+                    _wait_between_polls(client, min(POLL_INTERVAL, left), on_message)
     except MQTTClosed as error:
         raise ConnectionError("MQTT connection closed") from error
     except UnicodeDecodeError:
         raise ProtocolError("Malformed MQTT status response") from None
     except (MQTTFailure, MQTTIOFailure, TimeoutError) as error:
-        timed_out = (isinstance(error, TimeoutError)
-                     or isinstance(error, MQTTFailure) and error.code == "timeout"
-                     or isinstance(error, MQTTIOFailure) and error.timed_out)
-        if not timed_out or time.monotonic() < deadline:
+        if not _is_timeout_error(error) or time.monotonic() < deadline:
             raise
     return None

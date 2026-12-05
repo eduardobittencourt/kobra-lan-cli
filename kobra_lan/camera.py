@@ -8,6 +8,7 @@ import re
 import select
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import time
@@ -18,6 +19,7 @@ import zlib
 from .config import ProtocolError
 from .mqtt import MQTT, MQTTClosed
 from .printer import payload_data
+from .profiles import DIRECTORY_FLAGS, open_directory
 from .qualification import info_compatibility_issue, is_camera_hardware_validated
 
 CAMERA_STREAM_PORT = 18088
@@ -481,22 +483,57 @@ def _png_scanline_layout(width, height, bit_depth, color_type, interlace):
     return layout
 
 
-def _collect_png_idat(data, pos):
+def _valid_plte_chunk(payload, color_type, bit_depth, seen_plte, seen_idat):
+    if seen_plte or seen_idat or color_type in (0, 4):
+        return False
+    length = len(payload)
+    if length < 3 or length > 768 or length % 3 != 0:
+        return False
+    if color_type == 3 and (length // 3) > (1 << bit_depth):
+        return False
+    return True
+
+
+def _valid_png_iend(idat_parts, payload, pos, total_len, color_type, seen_plte):
+    if not idat_parts or payload or pos != total_len:
+        return False
+    return color_type != 3 or seen_plte
+
+
+def _consume_png_body_chunk(chunk_type, payload, idat_parts, idat_ended, seen_plte, color_type, bit_depth):
+    if chunk_type == b"PLTE":
+        if not _valid_plte_chunk(payload, color_type, bit_depth, seen_plte, bool(idat_parts)):
+            return None
+        return idat_ended, True
+    if chunk_type == b"IDAT":
+        if idat_ended:
+            return None
+        idat_parts.append(payload)
+        return False, seen_plte
+    if (chunk_type[0] & 0x20) == 0:
+        return None
+    return idat_ended or bool(idat_parts), seen_plte
+
+
+def _collect_png_idat(data, pos, *, color_type, bit_depth):
     idat_parts = []
     idat_ended = False
+    seen_plte = False
     while pos < len(data):
         chunk = _read_png_chunk(data, pos)
         if chunk is None:
             return None
         chunk_type, payload, pos = chunk
-        if chunk_type == b"IDAT":
-            if idat_ended:
-                return None
-            idat_parts.append(payload)
-        elif chunk_type == b"IEND":
-            return idat_parts if idat_parts and not payload and pos == len(data) else None
-        elif idat_parts:
-            idat_ended = True
+        if chunk_type == b"IEND":
+            if _valid_png_iend(idat_parts, payload, pos, len(data), color_type, seen_plte):
+                return idat_parts
+            return None
+        step = _consume_png_body_chunk(
+            chunk_type, payload, idat_parts, idat_ended, seen_plte, color_type, bit_depth
+        )
+        if step is None:
+            return None
+        idat_ended, seen_plte = step
     return None
 
 
@@ -511,9 +548,9 @@ def _validate_png_scanlines(raw, layout):
     return offset == len(raw)
 
 
-def _validate_png_idat(idat_parts, layout):
+def _validate_png_idat(idat_parts, layout, *, max_raw_bytes=MAX_PNG_RAW_BYTES):
     expected = sum(rows * (1 + stride) for rows, stride in layout)
-    if expected <= 0 or expected > MAX_PNG_RAW_BYTES:
+    if expected <= 0 or expected > max_raw_bytes:
         return False
     decomp = zlib.decompressobj()
     try:
@@ -525,7 +562,16 @@ def _validate_png_idat(idat_parts, layout):
     return _validate_png_scanlines(raw, layout)
 
 
-def _parse_png_dimensions(data):
+def validate_png_bytes(
+    data,
+    *,
+    max_bytes=MAX_IMAGE_BYTES,
+    max_dimension=None,
+    max_raw_bytes=MAX_PNG_RAW_BYTES,
+):
+    """Validate PNG signature, chunks, CRCs, bounded dimensions, and IDAT scanlines in pure Python."""
+    if not isinstance(data, (bytes, bytearray)) or not data or len(data) > max_bytes:
+        return None
     if len(data) < 33 or data[:8] != PNG_MAGIC:
         return None
     first = _read_png_chunk(data, 8)
@@ -536,13 +582,19 @@ def _parse_png_dimensions(data):
     )
     if width <= 0 or height <= 0 or compression != 0 or filter_method != 0:
         return None
+    if max_dimension is not None and (width > max_dimension or height > max_dimension):
+        return None
     layout = _png_scanline_layout(width, height, bit_depth, color_type, interlace)
     if layout is None:
         return None
-    idat_parts = _collect_png_idat(data, first[2])
-    if idat_parts is None or not _validate_png_idat(idat_parts, layout):
+    idat_parts = _collect_png_idat(data, first[2], color_type=color_type, bit_depth=bit_depth)
+    if idat_parts is None or not _validate_png_idat(idat_parts, layout, max_raw_bytes=max_raw_bytes):
         return None
     return (width, height)
+
+
+def _parse_png_dimensions(data):
+    return validate_png_bytes(data)
 
 
 def _next_jpeg_marker(data, index):
@@ -896,6 +948,159 @@ def _publish_snapshot_at(parent_fd, tmp_name, dest_name, *, overwrite):
     except FileExistsError:
         raise ProtocolError("Snapshot output path already exists; pass --overwrite to replace it") from None
     os.unlink(tmp_name, dir_fd=parent_fd)
+
+
+def _validate_png_filename(name, label, error_cls):
+    if (
+        not name
+        or name in (".", "..")
+        or os.path.basename(name) != name
+        or any(ch in name for ch in ("/", "\\", "\x00"))
+    ):
+        raise error_cls(f"{label} --output must end in .png")
+
+
+def _open_parent_nofollow(parent, label, error_cls):
+    """Open parent directory by walking every component without following symlinks."""
+    if ".." in parent.parts:
+        raise error_cls(f"{label} --output must not contain parent-directory traversal ('..')")
+    if parent.is_absolute():
+        try:
+            return open_directory(parent, create=False, require_private=False)
+        except OSError:
+            raise error_cls(
+                f"{label} output parent directory is not an accessible non-symlink directory"
+            ) from None
+    fd = os.open(".", DIRECTORY_FLAGS)
+    try:
+        for component in parent.parts:
+            if component == ".":
+                continue
+            safe_part = os.path.basename(component)
+            if not safe_part or safe_part != component or safe_part == "..":
+                raise OSError("Invalid relative directory component")
+            child = os.open(safe_part, DIRECTORY_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd
+    except OSError:
+        os.close(fd)
+        raise error_cls(
+            f"{label} output parent directory is not an accessible non-symlink directory"
+        ) from None
+
+
+def _check_existing_png_entry(parent_fd, safe_name, *, overwrite, label, error_cls):
+    try:
+        existing = os.lstat(safe_name, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(existing.st_mode):
+        raise error_cls(f"{label} --output must not be a symbolic link")
+    if stat.S_ISDIR(existing.st_mode):
+        raise error_cls(f"{label} --output must be a file path, not a directory")
+    if not stat.S_ISREG(existing.st_mode):
+        raise error_cls(f"{label} --output must be a regular file")
+    if not overwrite:
+        raise error_cls(f"{label} output path already exists; pass --overwrite to replace it")
+
+
+def _open_png_output_parent(output_path, *, overwrite=False, label="PNG", error_cls=CameraArgumentError):
+    if not isinstance(output_path, (str, Path)) or not str(output_path).strip():
+        raise error_cls(f"{label} --output must be a file path ending in .png")
+    dest = Path(output_path)
+    if ".." in dest.parts:
+        raise error_cls(f"{label} --output must not contain parent-directory traversal ('..')")
+    if dest.suffix.lower() != ".png":
+        raise error_cls(f"{label} --output must end in .png")
+    name = dest.name
+    _validate_png_filename(name, label, error_cls)
+    safe_name = os.path.basename(name)
+    parent = dest.parent if str(dest.parent) else Path(".")
+    parent_fd = _open_parent_nofollow(parent, label, error_cls)
+    try:
+        _check_existing_png_entry(parent_fd, safe_name, overwrite=overwrite, label=label, error_cls=error_cls)
+        return dest, parent_fd, safe_name
+    except BaseException:
+        os.close(parent_fd)
+        raise
+
+
+def validate_png_output_path(output_path, *, overwrite=False, label="PNG", error_cls=CameraArgumentError):
+    """Validate a .png output path inside an existing non-symlink directory without following symlinks."""
+    dest, parent_fd, safe_name = _open_png_output_parent(
+        output_path, overwrite=overwrite, label=label, error_cls=error_cls
+    )
+    os.close(parent_fd)
+    return dest, safe_name
+
+
+def _write_all_fd(fd, data):
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("Short write while saving PNG output")
+        view = view[written:]
+
+
+def _publish_png_at(parent_fd, tmp_name, dest_name, *, overwrite, label, error_cls):
+    safe_dest = os.path.basename(dest_name)
+    if safe_dest != dest_name or safe_dest in ("", ".", ".."):
+        raise error_cls(f"{label} --output must end in .png")
+    if overwrite:
+        _check_existing_png_entry(parent_fd, safe_dest, overwrite=True, label=label, error_cls=error_cls)
+        os.replace(tmp_name, safe_dest, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        return
+    try:
+        os.link(tmp_name, safe_dest, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+    except FileExistsError:
+        raise error_cls(f"{label} output path already exists; pass --overwrite to replace it") from None
+    os.unlink(tmp_name, dir_fd=parent_fd)
+
+
+def write_png_output_atomic(
+    output_path,
+    png_bytes,
+    *,
+    overwrite=False,
+    temp_prefix=".kobra-lan-png-",
+    label="PNG",
+    error_cls=CameraArgumentError,
+):
+    """Write validated PNG bytes atomically to output_path without following symlinks."""
+    dest, parent_fd, dest_name = _open_png_output_parent(
+        output_path, overwrite=overwrite, label=label, error_cls=error_cls
+    )
+    tmp_fd = None
+    tmp_name = None
+    try:
+        candidate = f"{temp_prefix}{uuid.uuid4().hex}.png"
+        tmp_fd = os.open(
+            candidate,
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=parent_fd,
+        )
+        tmp_name = candidate
+        _write_all_fd(tmp_fd, png_bytes)
+        os.close(tmp_fd)
+        tmp_fd = None
+
+        _publish_png_at(
+            parent_fd, tmp_name, dest_name, overwrite=overwrite, label=label, error_cls=error_cls
+        )
+        tmp_name = None
+    finally:
+        if tmp_fd is not None:
+            os.close(tmp_fd)
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name, dir_fd=parent_fd)
+            except OSError:
+                pass
+        os.close(parent_fd)
+    return dest
 
 
 def camera_snapshot(

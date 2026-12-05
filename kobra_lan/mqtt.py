@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import re
+import select
 import socket
 import ssl
 import struct
@@ -84,6 +85,8 @@ class MQTT:
         self.observer = observer
         self.stage = 'status'
         self.stage_deadline = None
+        self._rx_buffer = bytearray()
+        self._pending_packet = None
 
     def begin_stage(self, stage):
         self.stage = stage
@@ -93,8 +96,9 @@ class MQTT:
         end = time.monotonic() + self.timeout
         return min(end, self.deadline) if self.deadline is not None else end
 
-    def remaining(self):
-        remaining = (self.stage_deadline or self.limit()) - time.monotonic()
+    def remaining(self, deadline=None):
+        target = deadline if deadline is not None else (self.stage_deadline or self.limit())
+        remaining = target - time.monotonic()
         if remaining <= 0:
             raise self._timeout()
         return remaining
@@ -173,30 +177,40 @@ class MQTT:
             finally:
                 self.sock.close()
 
-    def _read(self, size, deadline):
-        result = bytearray()
-        while len(result) < size:
+    def _ensure_buffered(self, count, deadline):
+        while len(self._rx_buffer) < count:
             left = deadline - time.monotonic()
             if left <= 0:
                 raise self._timeout()
             self.sock.settimeout(left)
-            part = self.sock.recv(size - len(result))
+            part = self.sock.recv(count - len(self._rx_buffer))
             if not part:
                 raise MQTTClosed(self.stage, 'protocol_rejected', 'MQTT connection closed')
-            result.extend(part)
-        return bytes(result)
+            self._rx_buffer.extend(part)
 
     def receive(self, deadline):
-        header = self._read(1, deadline)[0]
+        if self._pending_packet is not None:
+            pending = self._pending_packet
+            self._pending_packet = None
+            return pending
+        self._ensure_buffered(1, deadline)
+        header = self._rx_buffer[0]
         size = 0
         multiplier = 1
+        pos = 1
         for _ in range(4):
-            byte = self._read(1, deadline)[0]
+            self._ensure_buffered(pos + 1, deadline)
+            byte = self._rx_buffer[pos]
+            pos += 1
             size += (byte & 127) * multiplier
             if not byte & 128:
                 if size > MAX_PACKET:
                     raise ProtocolError("MQTT packet exceeds size limit")
-                return header, self._read(size, deadline)
+                total = pos + size
+                self._ensure_buffered(total, deadline)
+                body = bytes(self._rx_buffer[pos:total])
+                del self._rx_buffer[:total]
+                return header, body
             multiplier *= 128
         raise ProtocolError("Malformed MQTT length")
 
@@ -212,18 +226,22 @@ class MQTT:
         if min_timestamp is not None and type(min_timestamp) not in (int, float):
             raise ProtocolError("Invalid MQTT minimum timestamp")
 
-    def _receive_query_message(self, deadline, require_fresh):
-        header, body = self.receive(deadline)
+    def _decode_query_publish(self, header, body, deadline, require_fresh):
         if header >> 4 != 3:
             return None
-        topic, data = self._publish_fields(header, body)
-        if require_fresh and header & 1:
+        topic, data = self._publish_fields(header, body, deadline=deadline)
+        retained = bool(header & 1)
+        if require_fresh and retained:
             return None
         try:
             result = json.loads(data)
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
             return None
-        return (topic, result) if isinstance(result, dict) else None
+        return (topic, result, retained) if isinstance(result, dict) else None
+
+    def _receive_query_message(self, deadline, require_fresh):
+        header, body = self.receive(deadline)
+        return self._decode_query_publish(header, body, deadline, require_fresh)
 
     @staticmethod
     def _is_fresh_report(result, msgid, sent_timestamp, require_fresh,
@@ -240,8 +258,56 @@ class MQTT:
         upper = int(time.time() * 1000) + 5000
         return lower <= stamp <= upper and (min_timestamp is None or stamp > min_timestamp)
 
+    def _wait_readable(self, end):
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            return False
+        if self._pending_packet is not None or getattr(self.sock, "pending", lambda: 0)() > 0:
+            return True
+        ready, _, _ = select.select([self.sock], [], [], remaining)
+        return bool(ready)
+
+    def _read_next_push(self, end):
+        try:
+            header, body = self.receive(end)
+        except TimeoutError:
+            return True, None
+        except MQTTFailure as error:
+            if error.code == "timeout":
+                return True, None
+            raise
+        # A complete packet is already off the wire; bound any QoS 1 PUBACK by the
+        # active session/I/O limit rather than the previous query's stage_deadline or
+        # an expiring poll-sleep tail. A sendall TimeoutError intentionally aborts the
+        # connection because partial write state cannot be recovered safely.
+        ack_deadline = self.limit()
+        try:
+            return False, self._decode_query_publish(header, body, ack_deadline, require_fresh=True)
+        except MQTTFailure as error:
+            if error.code == "timeout":
+                self._pending_packet = (header, body)
+                return True, None
+            raise
+
+    def drain_messages(self, duration, *, on_message):
+        """Passively wait up to duration seconds, delivering non-retained push JSON to on_message."""
+        if duration <= 0:
+            return
+        if on_message is None or not isinstance(self.sock, socket.socket):
+            time.sleep(duration)
+            return
+        end = time.monotonic() + duration
+        if self.deadline is not None:
+            end = min(end, self.deadline)
+        while self._wait_readable(end):
+            timed_out, message = self._read_next_push(end)
+            if timed_out:
+                break
+            if message is not None and not message[2]:
+                on_message(message[0], message[1])
+
     def query(self, kind, action="query", data=None, *, require_fresh=False,
-              max_backward_skew_ms=0, min_timestamp=None):
+              max_backward_skew_ms=0, min_timestamp=None, on_message=None):
         # Keep this public method strictly read-only.
         self._validate_query_args(kind, action, max_backward_skew_ms, min_timestamp)
         self.begin_stage('status')
@@ -258,7 +324,9 @@ class MQTT:
             message = self._receive_query_message(deadline, require_fresh)
             if message is None:
                 continue
-            resp_topic, result = message
+            resp_topic, result, retained = message
+            if on_message is not None and not retained:
+                on_message(resp_topic, result)
             # FW 2.0.2.2 sends a correlated /response ACK, then a report with
             # its own msgid. Gate that report by the ACK and fresh timestamp.
             if result.get("msgid") == msgid and resp_topic.endswith(RESPONSE_SUFFIX):
@@ -346,7 +414,7 @@ class MQTT:
                     raise ProtocolError("Print control was rejected; do not retry automatically")
                 return {"code": 0, "msgid": msgid}
 
-    def _publish_fields(self, header, body):
+    def _publish_fields(self, header, body, deadline=None):
         if len(body) < 2:
             raise ProtocolError("Malformed MQTT publish")
         length = struct.unpack("!H", body[:2])[0]
@@ -365,7 +433,7 @@ class MQTT:
             if len(pid) != 2:
                 raise ProtocolError("Malformed MQTT packet identifier")
             offset += 2
-            self.sock.settimeout(self.remaining())
+            self.sock.settimeout(self.remaining(deadline))
             self.sock.sendall(packet(0x40, pid))
         return topic, body[offset:]
 

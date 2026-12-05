@@ -47,6 +47,8 @@ cd kobra-lan-cli
 ./kobra-lan camera status
 ./kobra-lan files list
 ./kobra-lan files info agent-model.gcode
+./kobra-lan files preview agent-model.gcode --output /tmp/preview.png
+./kobra-lan files preview --active --kind thumbnail --output /tmp/thumb.png
 # Reversible chamber light control (omits --execute; still enforces qualification and .device.lock):
 ./kobra-lan light on
 ./kobra-lan light off
@@ -83,7 +85,7 @@ with `--reprint-from PREVIOUS_ATTEMPT_ID` on both commands. See the
 [reprint workflow](docs/usage.md#deliberately-reprint-a-stored-file) for eligibility and safety checks.
 
 The canonical tree is `printer discover|pair|list|info|use|remove`, `doctor`, `status`,
-`slots list`, `light status|on|off`, `camera status|snapshot|pipe`, `files list|info|upload|delete`,
+`slots list`, `light status|on|off`, `camera status|snapshot|pipe`, `files list|info|preview|upload|delete`,
 `gcode inspect`, `print plan|start|watch|pause|resume|cancel`, `jobs list|info`,
 and `completion bash|zsh|fish`. Group `--help` describes read-only discovery/inventory,
 reversible chamber light control (`light on|off`, without `--execute`),
@@ -155,6 +157,17 @@ disable fallback). Camera results carry `experimental: true` and
 `hardware_camera_validated: true` on qualified Kobra X model 20030 / firmware
 2.0.2.2. See [camera inspection and capture](docs/usage.md#inspect-and-capture-camera-video).
 
+`files preview [name] --output PATH [--kind preview|thumbnail] [--active] [--overwrite]`
+extracts embedded PNG preview (`png_image`, falling back to `thumbnail`) or
+strict `thumbnail` images for a named stored file or the currently `--active`
+job over one pinned read-only MQTT session with zero external image binaries,
+pure-Python PNG validation, atomic no-symlink `.png` output, and centralized
+`hardware_preview_validated` (`true` on Kobra X model `20030` / firmware
+`2.0.2.8`, `false` on `2.0.2.2`). `files info` also reports non-binary
+`previews` presence booleans (`preview_present`, `thumbnail_present`) without
+emitting raw base64 payloads. See
+[stored file previews](docs/usage.md#extract-stored-or-active-file-previews).
+
 `files delete <name> --execute` removes one root-level file from an idle
 Kobra X with no active job. It preserves local receipts, attempt markers, and
 watch observations. Results include `experimental: true` and
@@ -177,10 +190,17 @@ never replay uncertain commands automatically. See
 [lifecycle controls](docs/usage.md#pause-resume-and-cancel-an-active-print).
 
 `print watch` uses read-only telemetry on Kobra X model 20030 / firmware
-2.0.2.2. It defaults to 86400 seconds, saves a sanitized local observation under
-`--state-dir` once an active job is observed, and returns `unknown` when telemetry
-cannot establish a job's outcome. `jobs list` and `jobs info` inspect local
-CLI start receipts/markers and saved watch observations without contacting the
+2.0.2.2 or 2.0.2.8. It defaults to 86400 seconds, passively captures validated
+push-only `storage` (`total_mb`, `used_mb`) and `network` (`wifi_signal_dbm`)
+diagnostics from non-retained `print`/`buried` MQTT events into its final
+`telemetry` summary and saved observation (`diagnostics`), saves a sanitized
+local observation under `--state-dir` once an active job is observed, and
+returns `unknown` when telemetry cannot establish a job's outcome. On idle
+firmware `2.0.2.2`/`2.0.2.8`, `status` exposes additive `storage` and `network`
+blocks degraded cleanly to `null` (staying strictly stateless without reading
+`--state-dir`). `jobs list` and `jobs info` inspect local
+CLI start receipts/markers and saved watch observations (including persisted
+`diagnostics` when recorded) without contacting the
 printer; unwatched prints started by other clients are absent, watched jobs are
 labeled unattributed, and incomplete or unreadable records remain visible. See
 [watch outcomes](docs/usage.md#watch-an-active-print) and

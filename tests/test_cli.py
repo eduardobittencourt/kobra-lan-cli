@@ -22,7 +22,7 @@ class CommandTreeTests(unittest.TestCase):
         leaves += [("slots", "list")]
         leaves += [("light", c) for c in ("status", "on", "off")]
         leaves += [("camera", c) for c in ("status", "snapshot", "pipe")]
-        leaves += [("files", c) for c in ("list", "info", "upload", "delete")]
+        leaves += [("files", c) for c in ("list", "info", "preview", "upload", "delete")]
         leaves += [("gcode", "inspect"), ("print", "plan"), ("print", "start"), ("print", "watch"),
                    ("print", "pause"), ("print", "resume"), ("print", "cancel")]
         leaves += [("jobs", "list"), ("jobs", "info")]
@@ -61,7 +61,10 @@ class CommandTreeTests(unittest.TestCase):
 
     def test_delete_help_exposes_idle_requirement_preservation_and_uncertainty(self):
         for argv, phrases in (
-            (["files"], ("delete", "read-only", "idle printer", "--execute")),
+            (["files"], ("preview", "delete", "read-only", "idle printer", "--execute")),
+            (["files", "preview"], ("Read-only", "--active", "--kind", "--output PATH", "--overwrite",
+                                    "no external image binaries",
+                                    "hardware_preview_validated: true on 2.0.2.8; false on 2.0.2.2")),
             (["files", "delete"], ("idle printer", "no active job", "local receipts and markers",
                                    "files list", "Do not resend blindly", "hardware_delete_validated: true", "--execute")),
             (["camera"], ("status", "snapshot", "pipe", "startCapture", "--no-start-capture")),
@@ -168,6 +171,13 @@ class SafeArgumentTests(unittest.TestCase):
                  ["camera", "snapshot", "--output", "frame.jpg", "--timeout", "0"],
                  ["camera", "snapshot", "--output", "frame.jpg", "--timeout", "61"],
                  ["camera", "snapshot", "--output", "frame.jpg", "--timeout", secret],
+                 ["files", "preview"],
+                 ["files", "preview", "--output", "out.png"],
+                 ["files", "preview", "a.gcode", "--active", "--output", "out.png"],
+                 ["files", "preview", "a.gcode", "--kind", secret, "--output", "out.png"],
+                 ["files", "preview", "a.gcode", "--output", "out.jpg"],
+                 ["files", "preview", secret, "--output", "out.png"],
+                 ["files", "preview", "--active", "--output", "out.png", secret],
                  ["files", "upload", secret],
                  ["files", "upload", secret, "--execute", "--sha256", secret],
                  ["files", "delete", secret],
@@ -697,6 +707,106 @@ class PrinterDiscoverCliTests(unittest.TestCase):
             self.assertEqual(main(["light"]), 2)
         registry.assert_not_called()
         self.assertIn("choose status, on, or off", out.getvalue())
+
+    def test_files_preview_renders_text_and_json_and_refuses_existing_before_registry(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            out_path = root / "preview.png"
+            existing = root / "existing.png"
+            existing.write_bytes(b"original")
+            link = root / "link.png"
+            link.symlink_to(existing)
+
+            for bad_path in (existing, link):
+                for mode in ([], ["--json"]):
+                    out, err = io.StringIO(), io.StringIO()
+                    with self.subTest(bad_path=bad_path.name, mode=mode), \
+                            patch("kobra_lan.cli.Registry") as registry, \
+                            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        self.assertEqual(main([*mode, "files", "preview", "benchy.gcode", "--output", str(bad_path)]), 2)
+                    registry.assert_not_called()
+                    self.assertEqual(err.getvalue(), "")
+                    if mode:
+                        self.assertEqual(json.loads(out.getvalue())["error"]["code"], "invalid_arguments")
+
+            fake_result = {
+                "filename": "benchy.gcode",
+                "source": "active",
+                "kind": "thumbnail",
+                "image_field": "thumbnail",
+                "output_path": str(out_path),
+                "format": "png",
+                "width": 260,
+                "height": 260,
+                "bytes": 4096,
+                "sha256": "b" * 64,
+                "model": "Anycubic Kobra X",
+                "firmware": "2.0.2.8",
+                "experimental": True,
+                "hardware_preview_validated": True,
+            }
+            for mode in ([], ["--json"]):
+                out, err = io.StringIO(), io.StringIO()
+                with self.subTest(mode=mode), \
+                        patch("kobra_lan.cli.Registry") as registry, \
+                        patch("kobra_lan.cli.file_preview", return_value=fake_result) as preview_fn, \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    registry.return_value.access.return_value.__enter__.return_value = (object(), {})
+                    self.assertEqual(
+                        main([*mode, "files", "preview", "--active", "--kind", "thumbnail", "--output", str(out_path)]),
+                        0,
+                    )
+                preview_fn.assert_called_once()
+                self.assertEqual(err.getvalue(), "")
+                if mode:
+                    report = json.loads(out.getvalue())
+                    self.assertTrue(report["ok"])
+                    self.assertEqual(report["schema_version"], 1)
+                    self.assertEqual({k: report["result"][k] for k in fake_result}, fake_result)
+                    self.assertIn("qualification", report["result"])
+                else:
+                    text = out.getvalue()
+                    self.assertIn("Filename: benchy.gcode", text)
+                    self.assertIn("Image field: thumbnail", text)
+                    self.assertIn("Hardware preview validated: yes", text)
+
+    def test_status_renders_degraded_storage_and_network_without_state_access(self):
+        import json
+        idle_snapshot = {
+            "identity": {"deviceName": "Anycubic Kobra X", "modelId": "20030"},
+            "info": {"model": "Anycubic Kobra X", "version": "2.0.2.8", "state": "free"},
+            "fans": {"part_pct": 0, "aux_pct": 0},
+            "print_speed": {"mode": 2, "label": "standard"},
+            "light": {"present": True, "state": "off", "brightness": 0, "light_type": 3},
+            "peripherals": {"camera_present": True, "multi_color_box_present": True, "usb_disk_present": False},
+            "storage": {"total_mb": None, "used_mb": None},
+            "network": {"wifi_signal_dbm": None},
+            "print": None,
+            "last_print": {},
+        }
+        for mode in ([], ["--json"]):
+            out, err = io.StringIO(), io.StringIO()
+            with self.subTest(mode=mode), \
+                    patch("kobra_lan.cli.Registry") as registry, \
+                    patch("kobra_lan.cli.snapshot", return_value=idle_snapshot) as snap_fn, \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                registry.return_value.access.return_value.__enter__.return_value = (object(), {})
+                self.assertEqual(main([*mode, "--state-dir", "/nonexistent/forbidden", "status"]), 0)
+            snap_fn.assert_called_once()
+            self.assertEqual(err.getvalue(), "")
+            if mode:
+                report = json.loads(out.getvalue())
+                self.assertTrue(report["ok"])
+                self.assertEqual(report["result"]["storage"], {"total_mb": None, "used_mb": None})
+                self.assertEqual(report["result"]["network"], {"wifi_signal_dbm": None})
+            else:
+                text = out.getvalue()
+                self.assertIn("Storage:", text)
+                self.assertIn("Total mb: unknown", text)
+                self.assertIn("Wifi signal dbm: unknown", text)
 
 
 class NamedOnlySetupTests(unittest.TestCase):

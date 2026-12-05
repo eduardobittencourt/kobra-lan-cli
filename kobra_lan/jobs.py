@@ -1,6 +1,7 @@
 """Offline read-only local job history reconstructed from receipts and observations."""
 from contextlib import ExitStack
 import hashlib
+import math
 import os
 from pathlib import Path
 import re
@@ -491,6 +492,42 @@ def _incomplete_observation(obs_id, device_digest, issue):
     }
 
 
+def _valid_optional_storage_mb(value):
+    if value is None:
+        return True
+    if type(value) is int:
+        return 0 <= value <= 10_000_000
+    return type(value) is float and math.isfinite(value) and 0.0 <= value <= 10_000_000.0
+
+
+def _valid_optional_wifi_dbm(value):
+    if value is None:
+        return True
+    return type(value) is int and -120 <= value <= 0
+
+
+def _validate_observation_diagnostics(raw):
+    if not isinstance(raw, dict) or set(raw.keys()) != {"storage", "network"}:
+        return None
+    storage = raw.get("storage")
+    network = raw.get("network")
+    if not isinstance(storage, dict) or set(storage.keys()) != {"total_mb", "used_mb"}:
+        return None
+    if not isinstance(network, dict) or set(network.keys()) != {"wifi_signal_dbm"}:
+        return None
+    total_mb = storage["total_mb"]
+    used_mb = storage["used_mb"]
+    wifi_dbm = network["wifi_signal_dbm"]
+    if (not _valid_optional_storage_mb(total_mb)
+            or not _valid_optional_storage_mb(used_mb)
+            or not _valid_optional_wifi_dbm(wifi_dbm)):
+        return None
+    return {
+        "storage": {"total_mb": total_mb, "used_mb": used_mb},
+        "network": {"wifi_signal_dbm": wifi_dbm},
+    }
+
+
 def _validate_observation(obs_id, data, device_digest):
     if not isinstance(data, dict):
         return _incomplete_observation(obs_id, device_digest, "unreadable_observation")
@@ -536,6 +573,11 @@ def _validate_observation(obs_id, data, device_digest):
         if type(current) is not int or not 0 <= current <= limit:
             return _incomplete_observation(obs_id, device_digest, "invalid_observation")
         scalars["current_layer"] = current
+    if "diagnostics" in data:
+        diagnostics = _validate_observation_diagnostics(data["diagnostics"])
+        if diagnostics is None:
+            return _incomplete_observation(obs_id, device_digest, "invalid_observation")
+        scalars["diagnostics"] = diagnostics
     return {
         "record_id": obs_id,
         "record_kind": "observation",

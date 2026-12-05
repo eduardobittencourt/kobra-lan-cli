@@ -39,9 +39,25 @@ fingerprint. Rejects global --config and --printer with exit 2.
 .B printer pair|list|info|use|remove
 manages private access locally and establishes explicit trust.
 .B status
-and
-.B files list|info
+reads HTTP identity and pinned MQTT info (including fans, print_speed,
+best-effort light and peripherals, plus additive storage and network blocks
+that populate live when emitted by firmware and degrade cleanly to null on idle
+firmware 2.0.2.2/2.0.2.8 without reading --state-dir).
+.B files list|info|preview
 are read-only network observations.
+.B files info NAME
+also reports additive non-binary preview presence booleans (preview_present,
+thumbnail_present) without emitting base64 payloads.
+.B files preview [NAME] --output PATH [--kind preview|thumbnail] [--active] [--overwrite]
+extracts the embedded PNG preview (png_image, falling back to thumbnail) or
+strict thumbnail for a named stored file or the currently --active print job
+over one pinned MQTT session without external image binaries, printer
+mutations, or --state-dir writes. Exactly one of NAME or --active must be
+supplied. Output paths must end in .png inside an existing non-symlink
+directory and refuse symlinks or existing files unless --overwrite is passed.
+PNG structure is validated purely in Python before atomic publication
+(experimental: true; hardware_preview_validated: true on firmware 2.0.2.8 and
+false on 2.0.2.2).
 .B slots list
 is a read-only onboard four-slot filament inventory query over one pinned MQTT
 session on Kobra X model 20030 / firmware 2.0.2.2 (idle or printing) without
@@ -111,13 +127,18 @@ ordinary print plan or offline jobs list. If it has observed-active evidence and
 use --reprint-from PREVIOUS_ATTEMPT_ID on both print plan and print start,
 and use the separately reviewed reprint hash. A predecessor is consumed at
 most once. Never retry an uncertain start or remove its reservation.
-.B print watch [--timeout SECONDS]
-observes a job already active on Kobra X model 20030 / firmware 2.0.2.2 over
-one pinned MQTT session. The timeout accepts 1 to 259200 seconds and defaults
-to 86400. Once an active job is observed, it atomically saves one sanitized
-private observation record under --state-dir/observations/<device-prefix>/
-without altering existing receipts or markers. See usage.md for outcomes and
-qualification evidence.
+.B print watch [--timeout SECONDS] [--quiet]
+observes a job already active on Kobra X model 20030 / firmware 2.0.2.2 or
+2.0.2.8 over one pinned MQTT session. The timeout accepts 1 to 259200 seconds
+and defaults to 86400; --quiet suppresses sanitized live stderr progress. While
+polling fresh info reports, it passively captures validated push-only storage
+(total_mb, used_mb) and network (wifi_signal_dbm) diagnostics from non-retained
+print/report and buried/report push messages into the final telemetry summary
+without altering outcome honesty. Once an active job is observed, it atomically
+saves one sanitized private observation record (including optional diagnostics
+when observed) under --state-dir/observations/<device-prefix>/ without altering
+existing receipts or markers. See usage.md for outcomes and qualification
+evidence.
 .B print pause|resume|cancel --execute [--filename NAME]
 executes one experimental guarded lifecycle command (wire actions pause,
 resume, or stop for cancel) on Kobra X model 20030 / firmware 2.0.2.2
@@ -139,7 +160,9 @@ inspect local device-scoped job history offline without network access or state
 writes. They reconstruct canonical attempt-keyed start receipts/markers,
 correlate upload provenance, surface non-canonical, incomplete, or unreadable
 records read-only (using unreadable-<storage-key> when no canonical attempt_id
-matches the storage key), and list saved unattributed watch observations. Limit
+matches the storage key), and list saved unattributed watch observations
+(including optional persisted sanitized diagnostics on jobs info while keeping
+legacy observations untouched). Limit
 accepts 1 to 500 (default 50). Firmware 2.0.2.2 provides no direct LAN history;
 unwatched prints started by other clients are absent and start receipts never
 prove completion.

@@ -116,6 +116,28 @@ def sanitize_peripherals(data):
     }
 
 
+def sanitize_storage(data):
+    """Extract validated storage MB counters (0..10_000_000), degrading missing/invalid fields to None."""
+    if not isinstance(data, dict):
+        return {"total_mb": None, "used_mb": None}
+    total = data.get("storage_total")
+    used = data.get("storage_used")
+    return {
+        "total_mb": total if _valid_non_negative_number(total, 10_000_000) else None,
+        "used_mb": used if _valid_non_negative_number(used, 10_000_000) else None,
+    }
+
+
+def sanitize_network(data):
+    """Extract validated Wi-Fi RSSI in dBm (-120..0), degrading missing/invalid values to None."""
+    if not isinstance(data, dict):
+        return {"wifi_signal_dbm": None}
+    signal = data.get("wifi_signal")
+    return {
+        "wifi_signal_dbm": signal if _valid_int_range(signal, -120, 0) else None,
+    }
+
+
 def _sanitize_telemetry_filename(value):
     if not isinstance(value, str):
         return None
@@ -220,6 +242,8 @@ def snapshot(config):
             "print_speed": sanitize_print_speed(info),
             "light": light,
             "peripherals": peripherals,
+            "storage": sanitize_storage(info),
+            "network": sanitize_network(info),
             "print": sanitized(project) if isinstance(project, dict) else None,
             "last_print": sanitized(info.get("last_project") or {}),
         }
@@ -232,13 +256,29 @@ def file_details(client, filename):
     return data
 
 
+def _has_non_empty_text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
 def safe_file_details(data):
     details = data.get("file_details") or {}
     if not isinstance(details, dict):
         raise ProtocolError("Unknown file metadata schema")
-    return {"filename": data.get("filename"), **{k: details[k] for k in
-            ["file_size", "file_format", "layer_count", "printer_model", "estimated_time_s",
-             "model_dimensions", "total_filament_used", "nozzle_diameter", "bed_type"] if k in details}}
+    return {
+        "filename": data.get("filename"),
+        **{
+            k: details[k]
+            for k in [
+                "file_size", "file_format", "layer_count", "printer_model", "estimated_time_s",
+                "model_dimensions", "total_filament_used", "nozzle_diameter", "bed_type",
+            ]
+            if k in details
+        },
+        "previews": {
+            "preview_present": _has_non_empty_text(details.get("png_image")),
+            "thumbnail_present": _has_non_empty_text(details.get("thumbnail")),
+        },
+    }
 
 
 def list_files(client):

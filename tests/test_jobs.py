@@ -910,6 +910,108 @@ class JobsCliTests(unittest.TestCase):
         finally:
             obs_dir.chmod(0o700)
 
+    def test_observation_diagnostics_valid_legacy_and_malformed_preserve_files(self):
+        digest = hashlib.sha256(b"SyntheticDefault").hexdigest()
+        obs_dir = self.state_dir / "observations" / digest[:16]
+
+        # 1. Valid observation with sanitized diagnostics.
+        diag_id = persist_observation(
+            self.state_dir,
+            digest,
+            1700000300,
+            "with-diag.gcode",
+            {"outcome": "unknown", "reason": "job_disappeared", "phase": "printing", "progress": 80},
+            diagnostics={
+                "storage": {"total_mb": 4096, "used_mb": 1024.5},
+                "network": {"wifi_signal_dbm": -61},
+            },
+        )
+        # 2. Legacy observation without diagnostics field.
+        legacy_id = persist_observation(
+            self.state_dir,
+            digest,
+            1700000200,
+            "legacy.gcode",
+            {"outcome": "unknown", "reason": "deadline_expired", "phase": "paused", "progress": 20},
+        )
+        # 3. Malformed diagnostics cases (extra key, bool, out-of-range RSSI, hostile string).
+        bad_cases = (
+            ("obs-" + "1" * 32, "not-a-dict"),
+            ("obs-" + "2" * 32, {
+                "storage": {"total_mb": 4096, "used_mb": 512},
+                "network": {"wifi_signal_dbm": -55},
+                "extra": "SECRET_LEAK",
+            }),
+            ("obs-" + "3" * 32, {
+                "storage": {"total_mb": True, "used_mb": 512},
+                "network": {"wifi_signal_dbm": -55},
+            }),
+            ("obs-" + "4" * 32, {
+                "storage": {"total_mb": 4096, "used_mb": -1},
+                "network": {"wifi_signal_dbm": -55},
+            }),
+            ("obs-" + "5" * 32, {
+                "storage": {"total_mb": 4096, "used_mb": 512},
+                "network": {"wifi_signal_dbm": 10},
+            }),
+            ("obs-" + "6" * 32, {
+                "storage": {"total_mb": "SECRET_LEAK", "used_mb": None},
+                "network": {"wifi_signal_dbm": None},
+            }),
+        )
+        for bad_id, bad_diag in bad_cases:
+            atomic_json(
+                obs_dir / f"{bad_id}.json",
+                {
+                    "version": 1,
+                    "observation_id": bad_id,
+                    "device_digest": digest,
+                    "observed_at": 1700000100,
+                    "ended_at": 1700000150,
+                    "observed_filename": "bad.gcode",
+                    "client_attribution": "unattributed",
+                    "outcome": "unknown",
+                    "reason": "job_disappeared",
+                    "phase": "printing",
+                    "diagnostics": bad_diag,
+                },
+            )
+
+        before = {p.name: p.read_bytes() for p in sorted(obs_dir.iterdir())}
+
+        diag_env = json.loads(self.invoke(
+            ["--json", "--state-dir", str(self.state_dir), "jobs", "info", diag_id], 0
+        ))
+        self.assertEqual(diag_env["result"]["completeness"], "complete")
+        self.assertEqual(
+            diag_env["result"]["diagnostics"],
+            {
+                "storage": {"total_mb": 4096, "used_mb": 1024.5},
+                "network": {"wifi_signal_dbm": -61},
+            },
+        )
+        diag_text = self.invoke(["--state-dir", str(self.state_dir), "jobs", "info", diag_id], 0)
+        self.assertIn("Total mb: 4096", diag_text)
+        self.assertIn("Wifi signal dbm: -61", diag_text)
+
+        legacy_env = json.loads(self.invoke(
+            ["--json", "--state-dir", str(self.state_dir), "jobs", "info", legacy_id], 0
+        ))
+        self.assertEqual(legacy_env["result"]["completeness"], "complete")
+        self.assertNotIn("diagnostics", legacy_env["result"])
+
+        for bad_id, _ in bad_cases:
+            with self.subTest(bad_id=bad_id):
+                rendered = self.invoke(["--json", "--state-dir", str(self.state_dir), "jobs", "info", bad_id], 0)
+                self.assertNotIn("SECRET_LEAK", rendered)
+                env = json.loads(rendered)
+                self.assertEqual(env["result"]["completeness"], "incomplete")
+                self.assertEqual(env["result"]["issues"], ["invalid_observation"])
+                self.assertNotIn("diagnostics", env["result"])
+
+        after = {p.name: p.read_bytes() for p in sorted(obs_dir.iterdir())}
+        self.assertEqual(before, after)
+
 
 if __name__ == "__main__":
     unittest.main()
