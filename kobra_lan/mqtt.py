@@ -85,6 +85,8 @@ class MQTT:
         self.observer = observer
         self.stage = 'status'
         self.stage_deadline = None
+        self._rx_buffer = bytearray()
+        self._pending_packet = None
 
     def begin_stage(self, stage):
         self.stage = stage
@@ -94,8 +96,9 @@ class MQTT:
         end = time.monotonic() + self.timeout
         return min(end, self.deadline) if self.deadline is not None else end
 
-    def remaining(self):
-        remaining = (self.stage_deadline or self.limit()) - time.monotonic()
+    def remaining(self, deadline=None):
+        target = deadline if deadline is not None else (self.stage_deadline or self.limit())
+        remaining = target - time.monotonic()
         if remaining <= 0:
             raise self._timeout()
         return remaining
@@ -174,30 +177,40 @@ class MQTT:
             finally:
                 self.sock.close()
 
-    def _read(self, size, deadline):
-        result = bytearray()
-        while len(result) < size:
+    def _ensure_buffered(self, count, deadline):
+        while len(self._rx_buffer) < count:
             left = deadline - time.monotonic()
             if left <= 0:
                 raise self._timeout()
             self.sock.settimeout(left)
-            part = self.sock.recv(size - len(result))
+            part = self.sock.recv(count - len(self._rx_buffer))
             if not part:
                 raise MQTTClosed(self.stage, 'protocol_rejected', 'MQTT connection closed')
-            result.extend(part)
-        return bytes(result)
+            self._rx_buffer.extend(part)
 
     def receive(self, deadline):
-        header = self._read(1, deadline)[0]
+        if self._pending_packet is not None:
+            pending = self._pending_packet
+            self._pending_packet = None
+            return pending
+        self._ensure_buffered(1, deadline)
+        header = self._rx_buffer[0]
         size = 0
         multiplier = 1
+        pos = 1
         for _ in range(4):
-            byte = self._read(1, deadline)[0]
+            self._ensure_buffered(pos + 1, deadline)
+            byte = self._rx_buffer[pos]
+            pos += 1
             size += (byte & 127) * multiplier
             if not byte & 128:
                 if size > MAX_PACKET:
                     raise ProtocolError("MQTT packet exceeds size limit")
-                return header, self._read(size, deadline)
+                total = pos + size
+                self._ensure_buffered(total, deadline)
+                body = bytes(self._rx_buffer[pos:total])
+                del self._rx_buffer[:total]
+                return header, body
             multiplier *= 128
         raise ProtocolError("Malformed MQTT length")
 
@@ -213,11 +226,10 @@ class MQTT:
         if min_timestamp is not None and type(min_timestamp) not in (int, float):
             raise ProtocolError("Invalid MQTT minimum timestamp")
 
-    def _receive_query_message(self, deadline, require_fresh):
-        header, body = self.receive(deadline)
+    def _decode_query_publish(self, header, body, deadline, require_fresh):
         if header >> 4 != 3:
             return None
-        topic, data = self._publish_fields(header, body)
+        topic, data = self._publish_fields(header, body, deadline=deadline)
         retained = bool(header & 1)
         if require_fresh and retained:
             return None
@@ -226,6 +238,10 @@ class MQTT:
         except (ValueError, UnicodeDecodeError):
             return None
         return (topic, result, retained) if isinstance(result, dict) else None
+
+    def _receive_query_message(self, deadline, require_fresh):
+        header, body = self.receive(deadline)
+        return self._decode_query_publish(header, body, deadline, require_fresh)
 
     @staticmethod
     def _is_fresh_report(result, msgid, sent_timestamp, require_fresh,
@@ -246,17 +262,31 @@ class MQTT:
         remaining = end - time.monotonic()
         if remaining <= 0:
             return False
-        if getattr(self.sock, "pending", lambda: 0)() > 0:
+        if self._pending_packet is not None or getattr(self.sock, "pending", lambda: 0)() > 0:
             return True
         ready, _, _ = select.select([self.sock], [], [], remaining)
         return bool(ready)
 
     def _read_next_push(self, end):
         try:
-            return self._receive_query_message(end, require_fresh=False)
+            header, body = self.receive(end)
+        except TimeoutError:
+            return True, None
         except MQTTFailure as error:
             if error.code == "timeout":
-                return None
+                return True, None
+            raise
+        # A complete packet is already off the wire; bound any QoS 1 PUBACK by the
+        # active session/I/O limit rather than the previous query's stage_deadline or
+        # an expiring poll-sleep tail. A sendall TimeoutError intentionally aborts the
+        # connection because partial write state cannot be recovered safely.
+        ack_deadline = self.limit()
+        try:
+            return False, self._decode_query_publish(header, body, ack_deadline, require_fresh=False)
+        except MQTTFailure as error:
+            if error.code == "timeout":
+                self._pending_packet = (header, body)
+                return True, None
             raise
 
     def drain_messages(self, duration, *, on_message):
@@ -270,7 +300,9 @@ class MQTT:
         if self.deadline is not None:
             end = min(end, self.deadline)
         while self._wait_readable(end):
-            message = self._read_next_push(end)
+            timed_out, message = self._read_next_push(end)
+            if timed_out:
+                break
             if message is not None and not message[2]:
                 on_message(message[0], message[1])
 
@@ -382,7 +414,7 @@ class MQTT:
                     raise ProtocolError("Print control was rejected; do not retry automatically")
                 return {"code": 0, "msgid": msgid}
 
-    def _publish_fields(self, header, body):
+    def _publish_fields(self, header, body, deadline=None):
         if len(body) < 2:
             raise ProtocolError("Malformed MQTT publish")
         length = struct.unpack("!H", body[:2])[0]
@@ -401,7 +433,7 @@ class MQTT:
             if len(pid) != 2:
                 raise ProtocolError("Malformed MQTT packet identifier")
             offset += 2
-            self.sock.settimeout(self.remaining())
+            self.sock.settimeout(self.remaining(deadline))
             self.sock.sendall(packet(0x40, pid))
         return topic, body[offset:]
 
