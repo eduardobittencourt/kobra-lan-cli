@@ -235,7 +235,7 @@ class MQTT:
             return None
         try:
             result = json.loads(data)
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
             return None
         return (topic, result, retained) if isinstance(result, dict) else None
 
@@ -282,7 +282,7 @@ class MQTT:
         # connection because partial write state cannot be recovered safely.
         ack_deadline = self.limit()
         try:
-            return False, self._decode_query_publish(header, body, ack_deadline, require_fresh=False)
+            return False, self._decode_query_publish(header, body, ack_deadline, require_fresh=True)
         except MQTTFailure as error:
             if error.code == "timeout":
                 self._pending_packet = (header, body)

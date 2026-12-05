@@ -592,6 +592,30 @@ class MQTTQueryFreshnessTests(unittest.TestCase):
             [("root/buried/report", {"data": {"storage_total": 4096, "storage_used": 768, "wifi_signal": -53}})],
         )
 
+    def test_drain_messages_skips_retained_before_decode_and_ignores_deeply_nested_json(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+        client = MQTT(config())
+        client.sock = left
+        observed = []
+        deep_json = b"[" * 2000 + b"]" * 2000
+        retained_qos1_deep = packet(0x33, string("root/buried/report") + b"\x00\x07" + deep_json)
+        non_retained_deep = packet(0x30, string("root/buried/report") + deep_json)
+        fresh_header, fresh_body = self.publish(
+            "root/buried/report", {"data": {"storage_used": 512, "wifi_signal": -50}}
+        )
+        right.sendall(retained_qos1_deep + non_retained_deep + packet(fresh_header, fresh_body))
+        with patch("kobra_lan.mqtt.json.loads", wraps=json.loads) as loads_spy:
+            client.drain_messages(0.05, on_message=lambda topic, payload: observed.append((topic, payload)))
+        right.settimeout(0.5)
+        self.assertEqual(right.recv(4), packet(0x40, b"\x00\x07"))
+        self.assertEqual(loads_spy.call_count, 2)
+        self.assertEqual(
+            observed,
+            [("root/buried/report", {"data": {"storage_used": 512, "wifi_signal": -50}})],
+        )
+
     def test_drain_messages_acknowledges_qos1_using_drain_deadline_not_expired_stage_deadline(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close)
