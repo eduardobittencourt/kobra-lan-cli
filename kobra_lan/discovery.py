@@ -18,6 +18,7 @@ from .qualification import (
     KOBRA_X,
     QUALIFIED_FIRMWARE,
     is_discovery_hardware_validated,
+    known_lan_printer_for_model_id,
     qualification_for_model_id,
 )
 
@@ -212,6 +213,7 @@ def parse_ssdp_response(raw_bytes, sender_ip):
         "mac": mac,
         "ctrl_type": "lan",
         "qualified_model": qualification_for_model_id(model_id) is not None,
+        "known_lan_family": known_lan_printer_for_model_id(model_id) is not None,
         "firmware_verified": False,
         "unauthenticated": True,
     }

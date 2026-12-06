@@ -8,11 +8,15 @@ Follow an active print on a qualified Kobra X through read-only telemetry and ex
 
 ### Requirement: Observe one active print
 
-`print watch` SHALL poll fresh qualified `info` reports over one pinned MQTT session for the active job across recognized firmware `2.0.2.2` preparation/filament-change, `printing`, pause, `resuming`, and `stopping` states. It SHALL tolerate bounded negative clock skew on correlated non-retained post-ACK reports with strictly increasing timestamps, issuing only read-only queries and writing only under `--state-dir/observations/`.
+`print watch` SHALL poll fresh `info` reports matching the profile's qualification tier (`qualified` or `experimental_readonly`) over one pinned MQTT session across recognized preparation, `printing`, pause, `resuming`, and `stopping` states. It SHALL tolerate bounded negative clock skew on correlated non-retained post-ACK reports with strictly increasing timestamps, issuing only read-only queries and writing only under `--state-dir/observations/`.
 
 #### Scenario: Job started by another client
 - **WHEN** fresh qualified telemetry reports an active job started from another client
 - **THEN** watch observes that job without requiring a local upload or start receipt
+
+#### Scenario: Active job observed on an experimental read-only profile
+- **WHEN** `print watch` runs against an `experimental_readonly` Kobra 3 (`20024`) reporting an active print job over pinned MQTT
+- **THEN** watch polls read-only `info`, preserves conservative outcome honesty without inferring unvalidated terminal outcomes, saves a sanitized local observation under `--state-dir/observations/`, and issues no mutating printer commands
 
 #### Scenario: Active job in calibration, filament-change, pause, or stopping state
 - **WHEN** fresh qualified telemetry reports an active job in `auto_leveling`, `vibrating`, `flow_calibrating`, `filament_cutting`, `extfilbox_filament_unfeeding`, `nozzle_cooling_off`, `paused`, `pausing`, `resuming`, or `stopping`
@@ -28,7 +32,7 @@ Follow an active print on a qualified Kobra X through read-only telemetry and ex
 - **THEN** watch exits 0 with outcome `no_active_job` and does not attribute a last-project record to this invocation
 
 #### Scenario: Invalid trust or qualification
-- **WHEN** the target fails pin or firmware validation
+- **WHEN** the target fails pin or compatibility validation
 - **THEN** watch exits 2 with a safe error and no terminal print claim
 - **AND** a pin mismatch prevents transmission of MQTT credentials
 

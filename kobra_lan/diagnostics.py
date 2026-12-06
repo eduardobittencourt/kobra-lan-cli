@@ -8,7 +8,13 @@ from .config import ProtocolError
 from .mqtt import MQTT, MQTTFailure, MQTTIOFailure
 from .printer import payload_data
 from .profiles import ProfileSelectionError
-from .qualification import QUALIFICATION_SUMMARY, info_compatibility_issue
+from .qualification import (
+    QUALIFICATION_SUMMARY,
+    QUALIFICATION_TIER_EXPERIMENTAL_READONLY,
+    QUALIFICATION_TIER_QUALIFIED,
+    info_compatibility_issue,
+    printer_profile_for_tier,
+)
 
 STAGES = ('configuration', 'dependencies', 'http_tcp', 'mqtt_tcp', 'tls_pin', 'mqtt_auth', 'status', 'compatibility')
 STAGE_TIMEOUT = 12
@@ -37,7 +43,8 @@ def dependencies():
 
 def compatibility_issue(cfg, info):
     """Match pairing's report evidence; optional IDs may be absent, never contradictory."""
-    return info_compatibility_issue(cfg.type_id, cfg.printer_id, info)
+    tier = getattr(cfg, 'qualification_tier', QUALIFICATION_TIER_QUALIFIED)
+    return info_compatibility_issue(cfg.type_id, cfg.printer_id, info, tier=tier)
 
 
 def budget(end):
@@ -73,7 +80,13 @@ class DiagnosticReport:
     def configuration(self, registry, stack, config, name):
         try:
             cfg, source = stack.enter_context(registry.access(config, name))
-            self.target = {**source, 'host': cfg.host, 'model_id': cfg.type_id, 'printer_id': cfg.printer_id}
+            self.target = {
+                **source,
+                'host': cfg.host,
+                'model_id': cfg.type_id,
+                'printer_id': cfg.printer_id,
+                'qualification_tier': getattr(cfg, 'qualification_tier', QUALIFICATION_TIER_QUALIFIED),
+            }
             self.passed('configuration')
             return cfg
         except ProfileSelectionError:
@@ -102,9 +115,17 @@ class DiagnosticReport:
                             'Check the saved address, configured port, LAN mode, power and firewall; do not provision again')
 
     def compatibility(self, cfg, info):
+        tier = getattr(cfg, 'qualification_tier', QUALIFICATION_TIER_QUALIFIED)
         issue = compatibility_issue(cfg, info)
         if issue is None:
             self.passed('compatibility')
+            if tier == QUALIFICATION_TIER_EXPERIMENTAL_READONLY:
+                profile = printer_profile_for_tier(cfg.type_id, tier)
+                label = f'{profile.short_name} model {profile.model_id}' if profile is not None else f'model {cfg.type_id}'
+                self.checks['compatibility']['message'] = (
+                    f'Pinned authenticated target matches experimental_readonly LAN-family {label} '
+                    '(not hardware-qualified; mutating commands are blocked)'
+                )
             missing = [key for key in ('deviceId', 'modelId', 'modeId') if key not in info]
             if missing:
                 self.checks['compatibility']['message'] += (
@@ -115,9 +136,14 @@ class DiagnosticReport:
                         'Fresh status omits required model, firmware or state; compatibility could not be established',
                         'Inspect firmware report support; connection succeeded but qualification evidence is incomplete')
         else:
+            next_step = (
+                'Verify the target locally; observed model, identity, firmware or state conflicts with the paired experimental_readonly LAN-family profile'
+                if tier == QUALIFICATION_TIER_EXPERIMENTAL_READONLY
+                else f'Verify the target locally; only matching {QUALIFICATION_SUMMARY} is qualified'
+            )
             self.failed('compatibility', issue, 2,
                         'Observed model, firmware, identity or state conflicts with qualification',
-                        f'Verify the target locally; only matching {QUALIFICATION_SUMMARY} is qualified')
+                        next_step)
 
     def pending_mqtt_stage(self):
         return next((stage for stage in MQTT_STAGES if self.checks[stage]['status'] != 'passed'), 'status')

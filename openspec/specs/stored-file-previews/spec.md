@@ -7,11 +7,15 @@ Retrieve embedded PNG preview and thumbnail images for named or active stored fi
 ## Requirements
 
 ### Requirement: Read-only PNG preview and thumbnail extraction
-`files preview [name] --output PATH [--kind preview|thumbnail] [--active] [--overwrite]` SHALL run strictly read-only over one pinned MQTT session (`info` qualification check + `file / fileDetails`) without external image binaries, printer mutations, or `--state-dir` writes. Exactly one of `name` or `--active` SHALL be supplied; `--kind` SHALL accept `preview` (default) or `thumbnail`.
+`files preview [name] --output PATH [--kind preview|thumbnail] [--active] [--overwrite]` SHALL run strictly read-only over one pinned MQTT session (`info` compatibility check for the profile's `qualified` or `experimental_readonly` tier + `file / fileDetails`) without external image binaries, printer mutations, or `--state-dir` writes. Exactly one of `name` or `--active` SHALL be supplied; `--kind` SHALL accept `preview` (default) or `thumbnail`.
 
 #### Scenario: Extract 512x512 preview for a named stored file
 - **WHEN** `files preview model.gcode --output /tmp/preview.png` runs against a qualified Kobra X whose `file / fileDetails` response includes a valid base64-encoded PNG in `png_image`
 - **THEN** the CLI validates the PNG structure purely in Python, writes the decoded PNG bytes atomically to `/tmp/preview.png` without following symlinks, and exits 0 with sanitized metadata (`filename`, `source: "named"`, `kind: "preview"`, `image_field: "png_image"`, `output_path`, `format: "png"`, `width`, `height`, `bytes`, `sha256`, `model`, `firmware`, `experimental: true`, and centralized `hardware_preview_validated`) in text or `--json` mode
+
+#### Scenario: Extract preview on an experimental read-only profile
+- **WHEN** `files preview model.gcode --output /tmp/preview.png` runs against an `experimental_readonly` Kobra S1 (`20025`) whose `file / fileDetails` includes a valid base64 PNG in `png_image`
+- **THEN** the CLI validates and writes the PNG atomically, exits 0, and reports `hardware_preview_validated: false` with zero printer or `--state-dir` writes
 
 #### Scenario: Extract 260x260 isometric thumbnail explicitly
 - **WHEN** `files preview model.gcode --kind thumbnail --output /tmp/thumb.png` runs against a qualified Kobra X whose `file / fileDetails` response includes both `png_image` and `thumbnail`

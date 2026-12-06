@@ -6,7 +6,7 @@ A direct Anycubic Kobra X LAN client with readable text and opt-in JSON for auto
 
 Upload, print start, reviewed intentional reprints (`--reprint-from`), read-only `print watch` observation persistence, offline `jobs list|info`, guarded `print pause|resume|cancel`, stored-file deletion (`files delete`), LAN camera access (`camera status|snapshot|pipe`), and read-only SSDP discovery (`printer discover`) were observed on Kobra X hardware (`20030` / firmware `2.0.2.2`). Live `print start` qualification covers `PLA High Speed` with baseline preparation (`auto=on/vib=off/flow=off`) across all four onboard slots (`1..4`, single-filament including `0=3` and non-zero `2=3`, 4-color contiguous 1:1, 2-color cross-remapped `0=2, 1=1`, 2-color sparse `0=1, 2=3`, and shared physical slot `0=1, 1=1` cleanly skipping filament changes), single-filament `PLA High Speed` (`0=1`) across alternative preparation flags (`off/off/off`, `off/on/off`, `off/off/on`), and single-filament `PETG` (`0=4`, baseline preparation). Unobserved preparation-flag cross-products or multi-flag combinations, mixed-material prints, `PETG` on untested slots/multicolor/prep flags, other materials (`PLA`, `TPU`, `ABS`, etc.), and external ACE units remain unqualified.
 
-See the [compatibility matrix](docs/compatibility.md) for supported models, firmwares, materials, preparation flags and host platforms, the [roadmap](ROADMAP.md) for implemented capabilities and future work, and the [release guide](docs/releases.md) for supported installation targets, package checks and recovery.
+See the [compatibility matrix](docs/compatibility.md) for supported models (including opt-in `experimental_readonly` LAN-family models `20024`–`20029` and how to contribute sanitized `--json` observations without telemetry), firmwares, materials, preparation flags and host platforms, the [roadmap](ROADMAP.md) for implemented capabilities and future work, and the [release guide](docs/releases.md) for supported installation targets, package checks and recovery.
 
 ## Experimental packages
 
@@ -38,6 +38,8 @@ cd kobra-lan-cli
 ./kobra-lan printer discover
 # Set up a named profile, with explicit initial trust on a terminal:
 ./kobra-lan printer pair --name bench --host 192.0.2.10 --default
+# Or opt in to experimental read-only pairing on known LAN-family models (20024-20029):
+./kobra-lan printer pair --name kobra-s1 --host 192.0.2.25 --experimental-model
 # Local inspection needs no configuration (hashes, metadata, and filament/color info):
 ./kobra-lan gcode inspect /path/to/model.gcode --name agent-model.gcode
 # Read-only operations on the selected printer:
@@ -91,10 +93,14 @@ and `completion bash|zsh|fish`. Group `--help` describes read-only discovery/inv
 reversible chamber light control (`light on|off`, without `--execute`),
 camera inspection/capture, local history inspection, observation, planning and
 execution controls.
-`slots list` inspects the qualified Kobra X onboard four-slot filament box
-(slots `1..4`, idle or printing) over one pinned MQTT session without writing
-local state; `gcode inspect` reports parsed `paint_info` filaments/colors,
-`T<n>` tool indices, optional weights, and `multicolor` offline.
+`slots list` inspects filament slots read-only over one pinned MQTT session
+without writing local state across Kobra X onboard four-slot boxes (`1..4`,
+idle or printing), single-spool printers (`box_kind: "none"`), and single or
+chained external ACE units (`box_kind: "external_ace"`,
+`available_for_start: false`); `gcode inspect` reports parsed `paint_info`
+filaments/colors, `T<n>` tool indices, optional weights, and `multicolor`
+offline. `print plan` and `print start` remain limited to qualified Kobra X
+onboard slots.
 
 For multicolor prints, use `gcode inspect` to get the file hash and paint
 indices, then `slots list` to find loaded, material-compatible slots. After
@@ -212,7 +218,7 @@ Pairing and status access require private configuration. Read [LAN onboarding an
 
 Every new pairing requires `--name`; unnamed access and automatic root-config
 fallback are unsupported. A fresh inventory is empty with a null default.
-Named access supports offline `printer list`, `printer info [name]` and `printer use <name>`. Use `--printer <name>` for one command, `printer pair --name <name> --host <IPv4> [--default]` for new managed access, and confirmed `printer remove <name>` for local deletion. `doctor` performs bounded read-only checks without provisioning or repair. See [profile selection and recovery](docs/pairing.md#select-and-inspect-saved-printers) and [diagnostics](docs/usage.md#diagnose-a-selected-connection).
+Named access supports offline `printer list`, `printer info [name]` and `printer use <name>`. Use `--printer <name>` for one command, `printer pair --name <name> --host <IPv4> [--default] [--experimental-model]` for new managed access, and confirmed `printer remove <name>` for local deletion. `doctor` performs bounded read-only checks without provisioning or repair. The CLI sends zero automatic telemetry; owners of Kobra 3 / S1 / 4 models can submit sanitized `--json` observations (`doctor`, `status`, `slots list`, `files info`) via [docs/compatibility.md](docs/compatibility.md#contributing-sanitized-compatibility-reports-zero-telemetry). See [profile selection and recovery](docs/pairing.md#select-and-inspect-saved-printers) and [diagnostics](docs/usage.md#diagnose-a-selected-connection).
 
 Read [operation and protocol guarantees](docs/usage.md) before uploading or starting a print. Print start is experimental, requires an explicitly reviewed plan and authorization for the physical action, and never repeats automatically. Preserve private credentials, upload receipts and durable attempt markers.
 

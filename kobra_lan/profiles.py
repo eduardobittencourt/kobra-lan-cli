@@ -11,7 +11,11 @@ import time
 import uuid
 
 from .config import Config, ProtocolError
-from .qualification import is_qualified_profile_firmware
+from .qualification import (
+    QUALIFICATION_TIER_QUALIFIED,
+    is_qualified_profile_firmware,
+    is_valid_qualification_tier,
+)
 
 CONFIG_FILE = 'config.json'
 REGISTRY_FILE = 'profiles.json'
@@ -127,14 +131,19 @@ class Registry:
 
     def _validate_entry(self, name, entry):
         validate_name(name)
-        if (not isinstance(entry, dict) or set(entry) != {'config_path', 'owned_files', 'firmware'}
+        required_keys = {'config_path', 'owned_files', 'firmware'}
+        allowed_keys = required_keys | {'qualification_tier'}
+        if (not isinstance(entry, dict) or not (required_keys <= set(entry) <= allowed_keys)
                 or entry.get('config_path') != str(self.path(name))
                 or not isinstance(entry.get('owned_files'), list)):
             raise ValueError
         for relative in entry['owned_files']:
             if not isinstance(relative, str) or not self._owned_name(relative):
                 raise ValueError
-        if not is_qualified_profile_firmware(entry.get('firmware')):
+        tier = entry.get('qualification_tier', QUALIFICATION_TIER_QUALIFIED)
+        if not is_valid_qualification_tier(tier):
+            raise ValueError
+        if not is_qualified_profile_firmware(entry.get('firmware'), tier=tier):
             raise ValueError
 
     def _validate_index(self, data):
@@ -270,6 +279,11 @@ class Registry:
                     os.close(parent)
             # Existing config schema and validation remain authoritative.
             cfg.validate()
+            entry = data['profiles'][name]
+            if isinstance(entry, dict) and ('config_path' in entry or 'qualification_tier' in entry):
+                expected_tier = entry.get('qualification_tier', QUALIFICATION_TIER_QUALIFIED)
+                if cfg.qualification_tier != expected_tier:
+                    raise ProtocolError('Profile qualification_tier does not match saved configuration')
             return cfg
         finally:
             os.close(fd)
@@ -290,7 +304,12 @@ class Registry:
         data = self.read()
         if name in data['profiles']:
             raise ProtocolError('Profile already registered')
-        data['profiles'][name] = {'config_path': str(self.path(name)), 'firmware': firmware, 'owned_files': owned}
+        data['profiles'][name] = {
+            'config_path': str(self.path(name)),
+            'firmware': firmware,
+            'owned_files': owned,
+            'qualification_tier': cfg.qualification_tier,
+        }
         self.write(data)
 
     def load_unregistered(self, name):
@@ -356,6 +375,7 @@ class Registry:
         name = source.get('name')
         return {**source, 'config_path': str(path), 'available': True, 'host': cfg.host,
                 'model_id': cfg.type_id, 'printer_id': cfg.printer_id, 'tls_sha256': cfg.tls_sha256,
+                'qualification_tier': cfg.qualification_tier,
                 'default': name is not None and data['default'] == {'name': name},
                 'last_observed_firmware': data['profiles'].get(name, {}).get('firmware')}
 
@@ -416,7 +436,7 @@ class Registry:
             result = {'name': name, 'config_path': str(destination), 'registered': True, 'default': selected}
             raise ProfileLocalError(f'Profile {name} committed; default {outcome}. Retain PEMs, inspect printer list and run printer use {name} locally; do not repeat provisioning', result) from None
 
-    def pair(self, name, host, expected=None, make_default=False):
+    def pair(self, name, host, expected=None, make_default=False, *, experimental_model=False):
         """Reserve before provisioning; reconcile ambiguous commits without replay."""
         from .pairing import pair, validate_host, validate_pin
         validate_name(name)
@@ -425,7 +445,10 @@ class Registry:
         with self.lock():
             destination = self.reserve(name)
             try:
-                result = pair(destination, host, expected)
+                if experimental_model:
+                    result = pair(destination, host, expected, experimental_model=True)
+                else:
+                    result = pair(destination, host, expected)
             except OSError:
                 if destination.exists():
                     raise ProfileLocalError('Named pairing finalization failed; complete config may exist. Retain PEMs and inspect locally; do not repeat provisioning') from None

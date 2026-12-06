@@ -134,7 +134,7 @@ Installed help and English documentation SHALL expose `print pause`, `print resu
 - **THEN** help and generated completions expose `pause`, `resume`, `cancel`, `--execute`, and `--filename` with no network access and no state writes
 
 ### Requirement: Discover filament slot inventory
-Installed help and English documentation SHALL expose `slots list` as a read-only command for the qualified Kobra X onboard four-slot box, and SHALL document the multicolor filament/color fields reported by offline `gcode inspect`. Offline bash, zsh, and fish completion SHALL expose `slots` and `list` without configuration, state writes, or printer access.
+Installed help and English docs SHALL expose `slots list` as a read-only command supporting onboard, single-spool, and external ACE boxes (noting `print start` remains limited to qualified onboard Kobra X slots) and document offline `gcode inspect` filament fields. Offline bash, zsh, and fish completions SHALL expose `slots` and `list` without config, state writes, or printer access.
 
 #### Scenario: Discover slots offline on clean installation
 - **WHEN** `slots --help`, `slots list --help`, or `completion bash|zsh|fish` runs without a printer configuration or state directory
@@ -189,3 +189,10 @@ Installed help and English documentation SHALL expose `files preview [name] --ou
 #### Scenario: Invalid files preview selector arguments fail safely before printer access
 - **WHEN** `files preview --output out.png` omits both `name` and `--active`, supplies both `name` and `--active`, or passes an unsupported `--kind` or hostile argument
 - **THEN** the CLI exits 2 (`invalid_arguments`) before target selection or network access and emits one safe contextual error without echoing raw unsafe values
+
+### Requirement: Discover experimental read-only pairing and compatibility reporting
+Installed help, English documentation, and offline `bash`/`zsh`/`fish` completions SHALL expose `--experimental-model` on `printer pair` without config, state writes, or network access, clearly stating that it applies only to known Anycubic LAN-family models (`20024`–`20029`) in read-only mode and documenting how owners can submit sanitized `--json` observations via `.github/ISSUE_TEMPLATE/compatibility.yml`.
+
+#### Scenario: Discover --experimental-model offline on clean installation
+- **WHEN** `printer pair --help` or `completion bash|zsh|fish` runs without a printer configuration or state directory
+- **THEN** help and generated completions expose `--experimental-model` under `printer pair`, note the experimental read-only scope (`20024`–`20029`), and perform no network access or state writes

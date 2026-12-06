@@ -8,7 +8,11 @@ from .config import ProtocolError
 from .mqtt import MQTT, mqtt_failure_exit_code, validate_delete_filename
 from .printer import list_files, payload_data, sanitized
 from .profiles import open_directory, read_json
-from .qualification import info_compatibility_issue, is_delete_hardware_validated
+from .qualification import (
+    info_compatibility_issue,
+    is_delete_hardware_validated,
+    require_qualified_tier,
+)
 from .start import RECEIPT_SUFFIX, STATUSES, attempt_id, review_digest, valid_attempt_id
 from .upload import device_lock, ensure_directory_bound
 from .watch import project_filename
@@ -102,6 +106,7 @@ def _matching_files(client, filename):
 def delete_file(config, filename, state_dir):
     """Delete one stored root file and check removal on the same pinned session."""
     filename = validate_delete_filename(filename)
+    require_qualified_tier(config, "files delete")
     device_digest = hashlib.sha256(config.printer_id.encode()).hexdigest()
     device_prefix = device_digest[:16]
     device_dir = Path(state_dir) / device_prefix

@@ -17,7 +17,13 @@ Each row separates three distinct levels of evidence so offline coverage is neve
 | Anycubic Kobra X (`Anycubic Kobra X`) | `20030` | `2.0.2.2` | Yes | Yes | Yes (full everyday print cycle + camera + discovery; `light / query` read-only) | Qualified; accepted across all commands (`hardware_light_validated: false`) |
 | Anycubic Kobra X (`Anycubic Kobra X`) | `20030` | `2.0.2.8` | Yes | Yes | Yes (`2026-11-28`: `doctor`, `status`, `slots list`, `light status\|on\|off`, `camera status\|snapshot\|pipe`, `files list`, idle `print watch`; `2026-12-04`: `file / fileDetails` 512×512 `png_image` & 260×260 `thumbnail` across four stored files; mutating print/file ops untested on `2.0.2.8`) | Qualified; `hardware_light_validated: true`, `hardware_camera_validated: true`, and `hardware_preview_validated: true`; `hardware_start_validated`, `hardware_control_validated`, `hardware_delete_validated`, and `hardware_discovery_validated` remain `false` on `2.0.2.8` until observed live |
 | Anycubic Kobra X (`Anycubic Kobra X`) | `20030` | Any other version | No | Yes (rejection tests) | No | Rejected with exit `2` (`outside_qualification` / validation failure) |
-| Other Anycubic models (for example Kobra 3, Kobra S1) | Any other ID | Any | No | Yes (rejection tests) | No | Rejected with exit `2`; never inferred from similar fields |
+| Anycubic Kobra 3 (`Anycubic Kobra 3`) | `20024` | Valid printable ASCII string (`1..80` chars) | Yes (read-only opt-in) | Yes (synthetic) | No | `experimental_readonly` tier via `printer pair --experimental-model` only; `hardware_*_validated: false`; all mutating commands and camera `startCapture` blocked (exit `2` / `3`); rejected by default pairing |
+| Anycubic Kobra S1 (`Anycubic Kobra S1`) | `20025` | Valid printable ASCII string (`1..80` chars) | Yes (read-only opt-in) | Yes (synthetic) | No | `experimental_readonly` tier via `printer pair --experimental-model` only; `hardware_*_validated: false`; all mutating commands and camera `startCapture` blocked; rejected by default pairing |
+| Anycubic Kobra 3 Max (`Anycubic Kobra 3 Max`) | `20026` | Valid printable ASCII string (`1..80` chars) | Yes (read-only opt-in) | Yes (synthetic) | No | `experimental_readonly` tier via `printer pair --experimental-model` only; `hardware_*_validated: false`; all mutating commands and camera `startCapture` blocked; rejected by default pairing |
+| Anycubic Kobra 3 V2 (`Anycubic Kobra 3 V2`) | `20027` | Valid printable ASCII string (`1..80` chars) | Yes (read-only opt-in) | Yes (synthetic) | No | `experimental_readonly` tier via `printer pair --experimental-model` only; `hardware_*_validated: false`; all mutating commands and camera `startCapture` blocked; rejected by default pairing |
+| Anycubic Kobra 4 (`Anycubic Kobra 4`) | `20028` | Valid printable ASCII string (`1..80` chars) | Yes (read-only opt-in) | Yes (synthetic) | No | `experimental_readonly` tier via `printer pair --experimental-model` only; `hardware_*_validated: false`; all mutating commands and camera `startCapture` blocked; rejected by default pairing |
+| Anycubic Kobra S1 Max (`Anycubic Kobra S1 Max`) | `20029` | Valid printable ASCII string (`1..80` chars) | Yes (read-only opt-in) | Yes (synthetic) | No | `experimental_readonly` tier via `printer pair --experimental-model` only; `hardware_*_validated: false`; all mutating commands and camera `startCapture` blocked; rejected by default pairing |
+| Other Anycubic models (legacy Kobra 2, Marlin, Photon resin, unknown IDs) | Outside `20024`–`20030` | Any | No | Yes (rejection tests) | No | Rejected with exit `2` even with `--experimental-model`; never inferred from similar fields |
 
 Missing required `model`, `version`, or `state` fields in fresh MQTT `info` reports fail `doctor` with `qualification_incomplete` (exit `2`); contradictory or unqualified values fail with `outside_qualification` (exit `2`). Optional `deviceId`, `modelId`, and `modeId` fields may be omitted by firmware, but any supplied value must match the saved configuration.
 
@@ -34,9 +40,11 @@ Missing required `model`, `version`, or `state` fields in fresh MQTT `info` repo
 
 | Topology / slot | Wire identity | Implemented | Offline-validated | Hardware-observed | Notes |
 | --- | --- | --- | --- | --- | --- |
-| Onboard 4-slot box (`slots list`) | Single box `id: -1`, `ams_index: 0..3` (slots `1..4`) | Yes | Yes | Yes (slots `1..4`) | Read-only inventory works while idle or printing |
+| Onboard 4-slot box (`slots list`) | Single box `id: -1`, `ams_index: 0..3` (slots `1..4`) | Yes | Yes | Yes (slots `1..4`) | Read-only inventory works while idle or printing; preserves top-level keys plus additive `boxes` array |
+| Single-spool / no multicolor box (`slots list`) | Empty `multi_color_box: []` or `peripherie.multiColorBox == 0` | Yes | Yes (synthetic) | No | Read-only inventory reports `box_kind: "none"`, `slot_count: 0`, empty `slots`/`boxes` |
+| External ACE / ACE Pro / ACE 2 (`slots list`) | `id >= 0` (single or chained 4-slot boxes) | Yes (read-only) | Yes (synthetic 1- and 2-box) | No | Read-only inventory reports `box_kind: "external_ace"`, per-box `boxes` metadata (sanitized `temp_c`/`humidity_pct`/`dry_status`), and `available_for_start: false` on every slot |
 | Onboard slots `1`, `2`, `3`, `4` (`print start`) | `ams_index` `0`, `1`, `2`, `3` | Yes | Yes | Yes (`2026-10-07`, `2026-11-23`, `2026-11-24`, `2026-11-26`) | All four onboard slots live-verified for single-filament (`0=1..4`, `2=3`) and multicolor (`0..3 -> 1..4`, `0=2, 1=1`, `0=1, 2=3`, `0=1, 1=1`) in `PLA High Speed`, plus slot `4` (`0=4`) in `PETG` |
-| External ACE / ACE Pro units | `id != -1` or multiple boxes | No | Yes (rejection tests) | No | Rejected with exit `2` |
+| External ACE / ACE Pro units (`print plan` / `print start`) | `id != -1` or multiple boxes | No | Yes (rejection tests) | No | Rejected with exit `2` by `print plan` and `print start` |
 
 ## Materials and print preparation combinations
 
@@ -54,17 +62,17 @@ Missing required `model`, `version`, or `state` fields in fresh MQTT `info` repo
 
 | Command | Mutates printer / local state | Implemented | Offline-validated | Hardware-observed | Runtime qualification flags / notes |
 | --- | --- | --- | --- | --- | --- |
-| `printer discover` | Read-only (UDP multicast `239.255.255.250:1900`, `ST: ac:3dprinter:fdm`) | Yes | Yes | Yes (2026-11-26) | `hardware_discovery_validated: true` on `20030` / `2.0.2.2`; unauthenticated LAN advertisement, `firmware_verified: false`, same-subnet multicast only; never contacts `:18910`/`:9883`, auto-pairs, or exposes raw `LOCATION`/`cn` |
-| `printer pair` | Writes private profile/PEMs after explicit trust | Yes | Yes | Yes | Requires `--name`, bare IPv4 `--host`, explicit TLS pin consent, and qualified status; distinguishes firmware client-limit rejection (`code 19002`) |
-| `printer list\|info\|use\|remove` | Local registry only (`remove` deletes local files only) | Yes | Yes | N/A (offline) | Never contacts the printer or revokes device credentials |
-| `doctor` | Read-only | Yes | Yes | Yes (`2.0.2.2`; `2.0.2.8` on 2026-11-28) | 8 ordered checks; discloses omitted optional MQTT identity fields |
-| `status` | Read-only | Yes | Yes | Yes (`info`, `light / query`, and `peripherie / query` observed on FW `2.0.2.2` and `2.0.2.8` on 2026-11-28; idle storage/Wi-Fi omission re-confirmed on `2.0.2.8` on 2026-12-04) | HTTP `/info` identity plus pinned MQTT `info` report (including `fans`, `print_speed`, and active-job `remain_time`/`print_time`/`supplies_usage`), graceful-fallback `light` and `peripherals` (`camera_present`, `multi_color_box_present`, `usb_disk_present`, excluding raw paths), and additive `storage` (`total_mb`, `used_mb`) / `network` (`wifi_signal_dbm`) blocks populated live when emitted in `info` and cleanly `null` on idle FW `2.0.2.2`/`2.0.2.8` (stateless; never reads `--state-dir`) |
-| `slots list` | Read-only | Yes | Yes | Yes (`2.0.2.2`; `2.0.2.8` on 2026-11-28) | Onboard 4-slot box (`id: -1`), idle or printing; surfaces `loaded_slot`, `box_status`, and per-slot `remaining_pct`, `weight_g`, and sanitized `sku` from `multiColorBox / getInfo` |
-| `light status` | Read-only | Yes | Yes | Yes (`2.0.2.2` `light / query` on 2026-11-25; `2.0.2.8` on 2026-11-28) | `experimental: true`; `hardware_light_validated: true` on `2.0.2.8`, `false` on `2.0.2.2`; pinned MQTT `info` + `light / query` only, idle or printing, zero state writes |
-| `light on` / `light off` | Reversible chamber LED write; preserves local receipts/markers | Yes | Yes | Yes on FW `2.0.2.8` (2026-11-28: `light_observed_on`, `light_already_on`, `light_observed_off`, `light_already_off`, plus optical `camera snapshot` confirmation); untested on `2.0.2.2` | `experimental: true`; `hardware_light_validated: true` on `2.0.2.8`, `false` on `2.0.2.2`; omits `--execute` (reversible non-destructive control), enforces fresh qualification, `.device.lock`, pre-flight no-op, single-shot `light / control`, and bounded post-ACK `light / query` polling |
-| `camera status` | Read-only | Yes | Yes | Yes (`2.0.2.2` 2026-11-25/26; `2.0.2.8` 2026-11-28) | `experimental: true`, `hardware_camera_validated: true` on `20030` / `2.0.2.2` and `2.0.2.8`; pinned MQTT `info` + `peripherie` only, never opens port `18088` or exposes stream tokens |
-| `camera snapshot` | Read-only-first; optional single-shot `video/startCapture` + `stopCapture` fallback | Yes | Yes | Yes (`2.0.2.2` 2026-11-25/26; `2.0.2.8` 2026-11-28 direct JPEG 1280×720 dark & LED-illuminated) | `experimental: true`, `hardware_camera_validated: true` on `20030` / `2.0.2.2` and `2.0.2.8`; requires optional external `ffmpeg` on `PATH` (piped via `stdin`, never URL in argv); `--no-start-capture` disables fallback |
-| `camera pipe` | Read-only-first; optional single-shot `video/startCapture` + `stopCapture` fallback | Yes | Yes | Yes (`2.0.2.2` 2026-11-25/26; `2.0.2.8` 2026-11-28 direct FLV) | Raw HTTP-FLV binary stdout with zero external video dependencies; rejects `--json` (exit `2`); exits `0` on broken pipe and `130` on interrupt; direct FLV delivery verified on both `2.0.2.2` and `2.0.2.8` |
+| `printer discover` | Read-only (UDP multicast `239.255.255.250:1900`, `ST: ac:3dprinter:fdm`) | Yes | Yes | Yes (2026-11-26) | `hardware_discovery_validated: true` on `20030` / `2.0.2.2`; reports `qualified_model` (`20030` only) and additive `known_lan_family` (`20024`–`20030`); unauthenticated LAN advertisement, `firmware_verified: false`, same-subnet multicast only; never contacts `:18910`/`:9883`, auto-pairs, or exposes raw `LOCATION`/`cn` |
+| `printer pair` | Writes private profile/PEMs after explicit trust | Yes | Yes | Yes (Kobra X `20030`) | Requires `--name`, bare IPv4 `--host`, explicit TLS pin consent, and compatible status; default pairing qualifies only Kobra X (`20030`); opt-in `--experimental-model` pairs known LAN-family models (`20024`–`20029`) into `qualification_tier: "experimental_readonly"` with explicit trust disclosure; distinguishes firmware client-limit rejection (`code 19002`) |
+| `printer list\|info\|use\|remove` | Local registry only (`remove` deletes local files only) | Yes | Yes | N/A (offline) | Surfaces `qualification_tier` (`"qualified"` default or `"experimental_readonly"`); never contacts the printer or revokes device credentials |
+| `doctor` | Read-only | Yes | Yes | Yes (`2.0.2.2`; `2.0.2.8` on 2026-11-28) | 8 ordered checks; exposes `target.qualification_tier`, evaluates `experimental_readonly` profiles honestly without claiming hardware qualification, and discloses omitted optional MQTT identity fields |
+| `status` | Read-only | Yes | Yes | Yes (`info`, `light / query`, and `peripherie / query` observed on FW `2.0.2.2` and `2.0.2.8` on 2026-11-28; idle storage/Wi-Fi omission re-confirmed on `2.0.2.8` on 2026-12-04) | HTTP `/info` identity plus pinned MQTT `info` report (including `fans`, `print_speed`, and active-job `remain_time`/`print_time`/`supplies_usage`), graceful-fallback `light` (per-model `chamber_light_type`, single-channel fallback on `experimental_readonly`) and `peripherals` (`camera_present`, `multi_color_box_present`, `usb_disk_present`, excluding raw paths), and additive `storage` (`total_mb`, `used_mb`) / `network` (`wifi_signal_dbm`) blocks populated live when emitted in `info` and cleanly `null` on idle FW `2.0.2.2`/`2.0.2.8` (stateless; never reads `--state-dir`) |
+| `slots list` | Read-only | Yes | Yes | Yes (Kobra X onboard `2.0.2.2`; `2.0.2.8` on 2026-11-28; single-spool/external ACE offline-validated only) | Supports Kobra X onboard (`id: -1`), single-spool (`box_kind: "none"`), and single/chained external ACE (`id >= 0`, `box_kind: "external_ace"`, `available_for_start: false`), idle or printing; surfaces `loaded_slot`, `box_status`, per-box metadata, and per-slot `remaining_pct`, `weight_g`, and sanitized `sku` |
+| `light status` | Read-only | Yes | Yes | Yes (`2.0.2.2` `light / query` on 2026-11-25; `2.0.2.8` on 2026-11-28) | `experimental: true`; `hardware_light_validated: true` on `2.0.2.8`, `false` on `2.0.2.2` and all `experimental_readonly` models; honors per-model `chamber_light_type` (`3` on Kobra X, `1` + single-channel fallback on `experimental_readonly`); pinned MQTT `info` + `light / query` only, idle or printing, zero state writes |
+| `light on` / `light off` | Reversible chamber LED write; preserves local receipts/markers | Yes | Yes | Yes on FW `2.0.2.8` (2026-11-28: `light_observed_on`, `light_already_on`, `light_observed_off`, `light_already_off`, plus optical `camera snapshot` confirmation); untested on `2.0.2.2` | Qualified profiles only (blocked with exit `2` before locking/network on `experimental_readonly`); `experimental: true`; `hardware_light_validated: true` on `2.0.2.8`, `false` on `2.0.2.2`; omits `--execute`, enforces fresh qualification, `.device.lock`, pre-flight no-op, single-shot `light / control`, and bounded post-ACK `light / query` polling |
+| `camera status` | Read-only | Yes | Yes | Yes (`2.0.2.2` 2026-11-25/26; `2.0.2.8` 2026-11-28) | `experimental: true`, `hardware_camera_validated: true` on `20030` / `2.0.2.2` and `2.0.2.8` (`false` on `experimental_readonly`); pinned MQTT `info` + `peripherie` only, never opens port `18088` or exposes stream tokens |
+| `camera snapshot` | Read-only-first; optional single-shot `video/startCapture` + `stopCapture` fallback (qualified only) | Yes | Yes | Yes (`2.0.2.2` 2026-11-25/26; `2.0.2.8` 2026-11-28 direct JPEG 1280×720 dark & LED-illuminated) | `experimental: true`, `hardware_camera_validated: true` on `20030` / `2.0.2.2` and `2.0.2.8` (`false` on `experimental_readonly`); requires optional external `ffmpeg` on `PATH` (piped via `stdin`, never URL in argv); `--no-start-capture` disables fallback; `experimental_readonly` profiles always force direct read-only mode (no `startCapture`/`stopCapture`) |
+| `camera pipe` | Read-only-first; optional single-shot `video/startCapture` + `stopCapture` fallback (qualified only) | Yes | Yes | Yes (`2.0.2.2` 2026-11-25/26; `2.0.2.8` 2026-11-28 direct FLV) | Raw HTTP-FLV binary stdout with zero external video dependencies; rejects `--json` (exit `2`); exits `0` on broken pipe and `130` on interrupt; `experimental_readonly` profiles always force direct read-only mode (no `startCapture`/`stopCapture`) |
 | `gcode inspect` | Local read-only | Yes | Yes | N/A (offline) | Computes SHA-256/MD5, layers, `paint_info`, tools, and weights offline |
 | `files list` / `files info` | Read-only | Yes | Yes | Yes (`2.0.2.2`; `2.0.2.8` on 2026-12-04) | Lists root storage and inspects sanitized metadata including non-binary `previews` presence booleans (`preview_present`, `thumbnail_present`) without leaking base64 |
 | `files preview` | Read-only | Yes | Yes | Yes on FW `2.0.2.8` (`2026-12-04`: distinct 512×512 `png_image` and 260×260 `thumbnail` payloads verified across four stored files); untested on `2.0.2.2` | `experimental: true`; `hardware_preview_validated: true` on `2.0.2.8`, `false` on `2.0.2.2`; supports named file or `--active`, `--kind preview\|thumbnail`, pure-Python PNG verification (zero external binaries), atomic no-symlink `.png` output, and zero `--state-dir` writes |
@@ -89,6 +97,33 @@ Missing required `model`, `version`, or `state` fields in fresh MQTT `info` repo
 | Python sdist / wheel (`kobra-lan-cli`) | `Requires-Python: >=3.11`, `cryptography>=41` | Yes | Yes (Linux `amd64` and macOS `arm64` archive and outside-checkout venv checks) | N/A | Package checks implemented; PyPI publication is future work |
 | macOS (`x86_64` / Intel), Windows, Linux `arm64` / other CPU architectures | N/A | Pure Python source | No | No | Unqualified; requires separate platform acceptance |
 | PyPI, `mise`, Homebrew, hosted `apt` repository | N/A | No | No | No | Future distribution channels; see [Roadmap](../ROADMAP.md#distribution-channels) |
+
+## Contributing sanitized compatibility reports (zero telemetry)
+
+`kobra-lan` is strictly offline/LAN-first and sends **zero automatic telemetry** or
+phone-home requests. Hardware qualification advances only from explicit, auditable
+observations contributed by owners.
+
+If you own a Kobra 3 (`20024`), Kobra S1 (`20025`), Kobra 3 Max (`20026`),
+Kobra 3 V2 (`20027`), Kobra 4 (`20028`), or Kobra S1 Max (`20029`) in LAN mode,
+you can pair it read-only with `--experimental-model` and share sanitized `--json`
+outputs using the [Compatibility report issue template](https://github.com/eduardobittencourt/kobra-lan-cli/issues/new?template=compatibility.yml)
+(`.github/ISSUE_TEMPLATE/compatibility.yml`):
+
+```sh
+kobra-lan printer pair --name bench-exp --host 192.0.2.25 --experimental-model
+kobra-lan --json --printer bench-exp doctor
+kobra-lan --json --printer bench-exp status
+kobra-lan --json --printer bench-exp slots list
+kobra-lan --json --printer bench-exp files info EXAMPLE.gcode
+```
+
+Optional additional read-only checks: `kobra-lan --json --printer bench-exp light status`
+and `kobra-lan --json --printer bench-exp camera status`.
+
+**Privacy guardrail**: Review outputs before posting and **never** attach
+`config.json`, `profiles.json`, PEM certificates/keys, MQTT credentials,
+token-bearing URLs, or raw local receipts.
 
 ## Related documentation
 

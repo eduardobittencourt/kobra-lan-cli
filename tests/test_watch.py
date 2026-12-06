@@ -1303,3 +1303,71 @@ class WatchCliTests(unittest.TestCase):
             saved["diagnostics"],
             {"storage": {"total_mb": 4096, "used_mb": 888}, "network": {"wifi_signal_dbm": -49}},
         )
+
+    def test_experimental_readonly_kobra_3_watch_observes_and_preserves_conservative_outcome(self):
+        from dataclasses import asdict
+        from kobra_lan.config import Config
+
+        with self.registry.lock():
+            path = self.registry.reserve("kobra-3")
+            stage = path.parent / (".pair-" + "d" * 32)
+            stage.mkdir(mode=0o700, exist_ok=True)
+            for fname in ("client.crt", "client.key"):
+                (stage / fname).write_text("synthetic-" + fname)
+                (stage / fname).chmod(0o600)
+            exp_cfg = Config(
+                "192.0.2.24", 20024, "SyntheticK3", "user", "pass",
+                str(stage / "client.crt"), str(stage / "client.key"), "d" * 64,
+                qualification_tier="experimental_readonly",
+            )
+            path.write_text(json.dumps(asdict(exp_cfg)))
+            path.chmod(0o600)
+            self.registry.register("kobra-3", "2.3.5.3")
+
+        k3_base = {
+            "model": "Anycubic Kobra 3",
+            "version": "2.3.5.3",
+            "deviceId": "SyntheticK3",
+            "modelId": 20024,
+        }
+        self.client.query.side_effect = [
+            {
+                "timestamp": 1000,
+                "data": {
+                    **k3_base,
+                    "state": "busy",
+                    "project": {
+                        "state": "printing",
+                        "task_id": "-1",
+                        "filename": "k3-part.gcode",
+                        "progress": 50,
+                        "curr_layer": 25,
+                        "total_layers": 50,
+                    },
+                    "last_project": {},
+                },
+            },
+            {
+                "timestamp": 2000,
+                "data": {
+                    **k3_base,
+                    "state": "free",
+                    "project": None,
+                    "last_project": {},
+                },
+            },
+        ]
+        rendered, _ = self.invoke(
+            ["--json", "--printer", "kobra-3", "print", "watch", "--quiet"],
+            0,
+            return_stderr=True,
+        )
+        env = json.loads(rendered)
+        self.assertTrue(env["ok"])
+        self.assertEqual(env["result"]["qualification_tier"], "experimental_readonly")
+        self.assertEqual(env["result"]["outcome"], "unknown")
+        self.assertEqual(env["result"]["reason"], "job_disappeared")
+        self.assertTrue(env["result"]["observation_recorded"])
+        digest = hashlib.sha256(b"SyntheticK3").hexdigest()
+        obs_id = env["result"]["observation_id"]
+        self.assertTrue((self.state_dir / "observations" / digest[:16] / f"{obs_id}.json").is_file())

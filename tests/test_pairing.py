@@ -585,3 +585,83 @@ class AmbiguousPublicationTests(StorageTests):
             fault.stop()
         loaded = Config.load(self.dest)
         self.assertTrue(Path(loaded.client_key).is_file())
+
+
+class ExperimentalPairingTests(StorageTests):
+    def test_interactive_trust_prompt_discloses_experimental_readonly(self):
+        """Interactive trust prompt must explicitly disclose experimental read-only tier."""
+        exp_cfg = Config(
+            HOST, 20025, 'SyntheticS1', 'u', 'p', 'cert.pem', 'key.pem', PIN,
+            qualification_tier='experimental_readonly',
+        )
+        stdin = io.StringIO('yes\n')
+        stdin.isatty = lambda: True
+        stderr = io.StringIO()
+        p.accept_trust(exp_cfg, PIN, stdin=stdin, stderr=stderr)
+        output = stderr.getvalue()
+        self.assertIn('experimental_readonly', output)
+        self.assertIn('read-only', output)
+        self.assertIn('Trust this fingerprint?', output)
+
+        # Trust refusal leaves nothing accepted.
+        stdin_no = io.StringIO('n\n')
+        stdin_no.isatty = lambda: True
+        self.assertRaises(ProtocolError, p.accept_trust, exp_cfg, PIN, stdin=stdin_no, stderr=io.StringIO())
+
+    def test_experimental_pair_persists_tier_and_rejects_kobra_x_or_mismatch(self):
+        """Pair Kobra S1 with experimental_model=True; reject Kobra X downgrade and model conflicts."""
+        from kobra_lan.provisioning import Bundle
+        s1_bundle = Bundle(
+            self.bundle.device_id,
+            20025,
+            self.bundle.username,
+            self.bundle.password,
+            self.bundle.certificate,
+            self.bundle.private_key,
+        )
+        client = Mock()
+        client.query.return_value = {
+            'code': 200,
+            'data': {
+                'state': 'free',
+                'model': 'Anycubic Kobra S1',
+                'version': '2.5.3.1',
+                'modelId': 20025,
+                'deviceId': self.bundle.device_id,
+            },
+        }
+        transport = Mock()
+        transport.__enter__ = Mock(return_value=client)
+        transport.__exit__ = Mock(return_value=False)
+
+        with patch.object(p, 'provision', return_value=s1_bundle) as prov, \
+                patch.object(p, 'observe_fingerprint', return_value=PIN), \
+                patch.object(p, 'MQTT', return_value=transport):
+            result = p.pair(self.dest, HOST, PIN, experimental_model=True)
+        prov.assert_called_once_with(HOST, experimental=True)
+        self.assertEqual(result['model_id'], 20025)
+        self.assertEqual(result['qualification_tier'], 'experimental_readonly')
+        self.assertEqual(result['firmware'], '2.5.3.1')
+        loaded = Config.load(self.dest)
+        self.assertEqual(loaded.type_id, 20025)
+        self.assertEqual(loaded.qualification_tier, 'experimental_readonly')
+
+        # Reject Kobra X (20030) with experimental_model=True without publishing config.
+        kobra_x_dest = self.dest.parent / 'kobrax-exp.json'
+        with patch.object(p, 'provision', return_value=self.bundle):
+            with self.assertRaisesRegex(ProtocolError, 'without --experimental-model'):
+                p.pair(kobra_x_dest, HOST, PIN, experimental_model=True)
+        self.assertFalse(kobra_x_dest.exists())
+
+        # Reject contradicting MQTT model on experimental_readonly verification without publishing.
+        mismatch_dest = self.dest.parent / 'mismatch-exp.json'
+        client.query.return_value = {
+            'code': 200,
+            'data': {'state': 'free', 'model': 'Anycubic Kobra 3', 'version': '2.5.3.1'},
+        }
+        with patch.object(p, 'provision', return_value=s1_bundle), \
+                patch.object(p, 'observe_fingerprint', return_value=PIN), \
+                patch.object(p, 'MQTT', return_value=transport):
+            with self.assertRaisesRegex(ProtocolError, 'Status qualification'):
+                p.pair(mismatch_dest, HOST, PIN, experimental_model=True)
+        self.assertFalse(mismatch_dest.exists())

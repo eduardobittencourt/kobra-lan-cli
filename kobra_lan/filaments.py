@@ -5,15 +5,24 @@ import math
 import re
 
 from .config import ProtocolError
-from .mqtt import MQTT, MQTTClosed
+from .mqtt import MQTT, MQTTClosed, MQTTFailure
 from .printer import payload_data
-from .qualification import KOBRA_X, info_compatibility_issue, onboard_topology
+from .qualification import (
+    KOBRA_X,
+    QUALIFICATION_TIER_EXPERIMENTAL_READONLY,
+    QUALIFICATION_TIER_QUALIFIED,
+    info_compatibility_issue,
+    is_valid_qualification_tier,
+    onboard_topology,
+    printer_profile_for_tier,
+)
 
 PAINT_INFO_RE = re.compile(rb"^; paint_info = (.*)$", re.M)
 TOOL_RE = re.compile(rb"^T(\d+)(?:[\s;]|$)", re.M)
 FILAMENT_USED_G_RE = re.compile(rb"^; filament used \[g\] = (.*)$", re.M)
 TOTAL_FILAMENT_USED_G_RE = re.compile(rb"^; total filament used \[g\] = (.*)$", re.M)
 UNSUPPORTED_BOX_SCHEMA = "Unsupported filament box schema"
+EXTERNAL_ACE_SLOT_COUNT = 4
 STATUS_LABELS = {5: "loaded", 0: "empty"}
 
 
@@ -167,7 +176,7 @@ def _sanitize_slot_sku(raw_sku):
     return candidate
 
 
-def _parse_onboard_slot(ams_index, raw):
+def _parse_slot(ams_index, raw, *, allow_start=True, box_id=None):
     status = raw.get("status")
     if type(status) is not int:
         raise ProtocolError(UNSUPPORTED_BOX_SCHEMA)
@@ -178,19 +187,37 @@ def _parse_onboard_slot(ams_index, raw):
     remaining_pct = raw_pct if (type(raw_pct) is int and 0 <= raw_pct <= 100) else None
     raw_weight = raw.get("weight")
     weight_g = raw_weight if (type(raw_weight) is int and 0 <= raw_weight <= 100_000) else None
-    return {
+    entry = {}
+    if box_id is not None:
+        entry["box_id"] = box_id
+    entry.update({
         "slot": ams_index + 1,
         "ams_index": ams_index,
         "status": status,
         "status_label": status_label,
-        "available_for_start": status == 5 and material_type is not None and color_rgb is not None,
+        "available_for_start": bool(
+            allow_start and status == 5 and material_type is not None and color_rgb is not None
+        ),
         "material_type": material_type,
         "color_rgb": color_rgb,
         "color_hex": color_hex,
         "remaining_pct": remaining_pct,
         "weight_g": weight_g,
         "sku": _sanitize_slot_sku(raw.get("sku")),
-    }
+    })
+    return entry
+
+
+def _parse_onboard_slot(ams_index, raw):
+    return _parse_slot(ams_index, raw, allow_start=True)
+
+
+def _sanitize_bounded_number(value, low, high):
+    if type(value) is bool or not isinstance(value, (int, float)):
+        return None
+    if value < low or value > high or not math.isfinite(value):
+        return None
+    return value
 
 
 def _index_onboard_slots(raw_slots, slot_count):
@@ -230,19 +257,157 @@ def parse_onboard_box(boxes, *, model_id=KOBRA_X.model_id):
     }
 
 
+def _empty_filament_inventory():
+    return {
+        "box_id": None,
+        "box_kind": "none",
+        "slot_count": 0,
+        "loaded_count": 0,
+        "loaded_slot": None,
+        "box_status": None,
+        "slots": [],
+        "boxes": [],
+    }
+
+
+def _collect_validated_box_ids(boxes):
+    if not all(isinstance(item, dict) for item in boxes):
+        raise ProtocolError(UNSUPPORTED_BOX_SCHEMA)
+    seen_ids = set()
+    for raw_box in boxes:
+        raw_id = raw_box.get("id")
+        if type(raw_id) is not int or raw_id < -1 or raw_id in seen_ids:
+            raise ProtocolError(UNSUPPORTED_BOX_SCHEMA)
+        seen_ids.add(raw_id)
+    return seen_ids
+
+
+def _parse_external_ace_box(raw_box):
+    box_id = raw_box["id"]
+    by_index = _index_onboard_slots(raw_box.get("slots"), EXTERNAL_ACE_SLOT_COUNT)
+    slots = [
+        _parse_slot(ams_index, by_index[ams_index], allow_start=False, box_id=box_id)
+        for ams_index in range(EXTERNAL_ACE_SLOT_COUNT)
+    ]
+    raw_loaded = raw_box.get("loaded_slot")
+    loaded_slot = (
+        (raw_loaded + 1)
+        if (type(raw_loaded) is int and 0 <= raw_loaded < EXTERNAL_ACE_SLOT_COUNT)
+        else None
+    )
+    raw_box_status = raw_box.get("status")
+    raw_dry = raw_box.get("dry_status")
+    return {
+        "box_id": box_id,
+        "box_kind": "external_ace",
+        "slot_count": EXTERNAL_ACE_SLOT_COUNT,
+        "loaded_count": sum(1 for item in slots if item["status_label"] == "loaded"),
+        "loaded_slot": loaded_slot,
+        "box_status": raw_box_status if type(raw_box_status) is int else None,
+        "temp_c": _sanitize_bounded_number(raw_box.get("temp"), -50, 120),
+        "humidity_pct": _sanitize_bounded_number(raw_box.get("humidity"), 0, 100),
+        "dry_status": raw_dry if type(raw_dry) is int else None,
+        "slots": slots,
+    }
+
+
+def _summarize_external_ace_boxes(parsed_boxes):
+    single = parsed_boxes[0] if len(parsed_boxes) == 1 else None
+    flat_slots = [slot for entry in parsed_boxes for slot in entry["slots"]]
+    return {
+        "box_id": single["box_id"] if single is not None else None,
+        "box_kind": "external_ace",
+        "slot_count": sum(entry["slot_count"] for entry in parsed_boxes),
+        "loaded_count": sum(entry["loaded_count"] for entry in parsed_boxes),
+        "loaded_slot": single["loaded_slot"] if single is not None else None,
+        "box_status": single["box_status"] if single is not None else None,
+        "slots": flat_slots,
+        "boxes": parsed_boxes,
+    }
+
+
+def parse_filament_boxes(boxes, *, model_id=KOBRA_X.model_id, tier=QUALIFICATION_TIER_QUALIFIED):
+    """Validate and sanitize read-only onboard, no-box, or external ACE filament inventories."""
+    if not is_valid_qualification_tier(tier) or printer_profile_for_tier(model_id, tier) is None:
+        raise ProtocolError("Unsupported model or qualification tier for filament inventory")
+    if not isinstance(boxes, list):
+        raise ProtocolError(UNSUPPORTED_BOX_SCHEMA)
+    if not boxes:
+        return _empty_filament_inventory()
+
+    seen_ids = _collect_validated_box_ids(boxes)
+    if -1 in seen_ids:
+        if len(boxes) != 1 or tier != QUALIFICATION_TIER_QUALIFIED or onboard_topology(model_id) is None:
+            raise ProtocolError(UNSUPPORTED_BOX_SCHEMA)
+        onboard = parse_onboard_box(boxes, model_id=model_id)
+        return {**onboard, "boxes": [{**onboard}]}
+
+    parsed_boxes = [
+        _parse_external_ace_box(raw_box)
+        for raw_box in sorted(boxes, key=lambda item: item["id"])
+    ]
+    return _summarize_external_ace_boxes(parsed_boxes)
+
+
+def _query_peripherie_box_flag(client):
+    """Query peripherie on the current session and return multiColorBox flag (int or None)."""
+    try:
+        peripherie = payload_data(client.query("peripherie"))
+    except MQTTFailure:
+        raise
+    except ProtocolError:
+        return None
+    flag = peripherie.get("multiColorBox")
+    return flag if type(flag) is int else None
+
+
+def _verify_slots_info(client, config, tier):
+    info = payload_data(client.query("info", require_fresh=True))
+    if info_compatibility_issue(config.type_id, config.printer_id, info, tier=tier) is not None:
+        if tier == QUALIFICATION_TIER_EXPERIMENTAL_READONLY:
+            raise ProtocolError(
+                "Fresh status could not establish experimental_readonly LAN-family model compatibility"
+            )
+        raise ProtocolError("Fresh status could not establish qualified Kobra X identity and firmware")
+    return info
+
+
+def _resolve_session_filament_boxes(client, config, tier):
+    try:
+        box_data = payload_data(client.query("multiColorBox", "getInfo"))
+    except MQTTFailure:
+        raise
+    except ProtocolError:
+        raw_boxes = None
+        box_rejected = True
+    else:
+        raw_boxes = box_data.get("multi_color_box")
+        box_rejected = False
+
+    if box_rejected or raw_boxes is None:
+        if _query_peripherie_box_flag(client) == 0:
+            return parse_filament_boxes([], model_id=config.type_id, tier=tier)
+        raise ProtocolError(UNSUPPORTED_BOX_SCHEMA)
+    if isinstance(raw_boxes, list) and not raw_boxes:
+        flag = _query_peripherie_box_flag(client)
+        if flag is not None and flag != 0:
+            raise ProtocolError(UNSUPPORTED_BOX_SCHEMA)
+        return parse_filament_boxes([], model_id=config.type_id, tier=tier)
+    return parse_filament_boxes(raw_boxes, model_id=config.type_id, tier=tier)
+
+
 def list_slots(config):
-    """Query onboard four-slot filament inventory over one pinned read-only MQTT session."""
+    """Query read-only filament inventory over one pinned MQTT session."""
+    tier = getattr(config, "qualification_tier", QUALIFICATION_TIER_QUALIFIED)
     try:
         with MQTT(config) as client:
-            info = payload_data(client.query("info", require_fresh=True))
-            if info_compatibility_issue(config.type_id, config.printer_id, info) is not None:
-                raise ProtocolError("Fresh status could not establish qualified Kobra X identity and firmware")
-            box_data = payload_data(client.query("multiColorBox", "getInfo"))
-            box = parse_onboard_box(box_data.get("multi_color_box"), model_id=config.type_id)
+            info = _verify_slots_info(client, config, tier)
+            box = _resolve_session_filament_boxes(client, config, tier)
     except MQTTClosed as error:
         raise ConnectionError("MQTT connection closed") from error
     return {
         "device_digest": hashlib.sha256(config.printer_id.encode()).hexdigest(),
+        "qualification_tier": tier,
         "model": info["model"],
         "firmware": info["version"],
         "printer_state": info["state"],

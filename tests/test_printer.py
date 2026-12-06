@@ -348,6 +348,61 @@ class PrinterTelemetryTests(unittest.TestCase):
         })
         self.assertEqual(mixed["previews"], {"preview_present": False, "thumbnail_present": False})
 
+    def test_snapshot_honors_experimental_model_chamber_light_and_single_fallback(self):
+        exp_cfg = config()
+        exp_cfg.type_id = 20025
+        exp_cfg.printer_id = "SyntheticS1"
+        exp_cfg.qualification_tier = "experimental_readonly"
+
+        s1_info = {
+            "printerName": "Anycubic Kobra S1",
+            "model": "Anycubic Kobra S1",
+            "version": "2.5.3.1",
+            "state": "free",
+            "project": None,
+            "last_project": {},
+        }
+        s1_identity = {"deviceName": "Anycubic Kobra S1", "modelName": "Anycubic Kobra S1", "modelId": "20025"}
+
+        # Preferred type=1 on Kobra S1.
+        self.client.query.side_effect = [
+            {"code": 200, "data": s1_info},
+            {"code": 200, "data": {"lights": [{"type": 1, "status": 1, "brightness": 100}]}},
+            {"code": 200, "data": {"camera": 1, "multiColorBox": 1, "udisk": 0}},
+        ]
+        with patch("kobra_lan.printer.MQTT", return_value=self.session), \
+                patch("kobra_lan.printer.public_info", return_value=s1_identity):
+            result = snapshot(exp_cfg)
+        self.assertEqual(result["qualification_tier"], "experimental_readonly")
+        self.assertEqual(result["light"], {"present": True, "state": "on", "brightness": 100, "light_type": 1})
+
+        # Single-channel read-only fallback on Kobra S1 when firmware uses type=2.
+        self.client.query.side_effect = [
+            {"code": 200, "data": s1_info},
+            {"code": 200, "data": {"lights": [{"type": 2, "status": 0, "brightness": 0}]}},
+            {"code": 200, "data": {"camera": 1, "multiColorBox": 0, "udisk": 0}},
+        ]
+        with patch("kobra_lan.printer.MQTT", return_value=self.session), \
+                patch("kobra_lan.printer.public_info", return_value=s1_identity):
+            fallback = snapshot(exp_cfg)
+        self.assertEqual(fallback["light"], {"present": True, "state": "off", "brightness": 0, "light_type": 2})
+
+        # Contradicting model, modelId, or deviceId on experimental_readonly profile raises ProtocolError before optional telemetry.
+        for bad_override in (
+            {"model": "Anycubic Kobra 3"},
+            {"modelId": 20024},
+            {"deviceId": "OtherDevice"},
+        ):
+            with self.subTest(bad_override=bad_override):
+                self.client.reset_mock()
+                self.client.query.side_effect = [{"code": 200, "data": {**s1_info, **bad_override}}]
+                with patch("kobra_lan.printer.MQTT", return_value=self.session), \
+                        patch("kobra_lan.printer.public_info") as pub_info:
+                    with self.assertRaises(ProtocolError):
+                        snapshot(exp_cfg)
+                pub_info.assert_not_called()
+                self.assertEqual(self.client.query.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

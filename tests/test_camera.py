@@ -924,5 +924,110 @@ class CameraSnapshotAndPipeTests(unittest.TestCase):
         self.assertEqual(partial_result["bytes_written"], 5)
 
 
+class ExperimentalReadonlyCameraTests(unittest.TestCase):
+    def setUp(self):
+        FakeCameraMQTT.calls = []
+        FakeCameraMQTT.sessions = 0
+        FakeCameraMQTT.start_hook = None
+        FakeCameraMQTT.stop_hook = None
+        FakeCameraMQTT.peripherie_data = {"camera": 1, "multiColorBox": 0, "udisk": 0}
+        self.cfg = SimpleNamespace(
+            host="127.0.0.1",
+            http_port=18910,
+            mqtt_port=9883,
+            printer_id="SyntheticS1",
+            type_id=20025,
+            qualification_tier="experimental_readonly",
+        )
+
+    def _s1_info(self, *, port=18088, include_url=True):
+        info = make_info(
+            host="127.0.0.1",
+            port=port,
+            include_url=include_url,
+            model="Anycubic Kobra S1",
+            version="2.5.3.1",
+            state="free",
+        )
+        info["deviceId"] = "SyntheticS1"
+        info["modelId"] = 20025
+        return info
+
+    def test_camera_status_experimental_readonly_reports_unvalidated_without_token_leak(self):
+        FakeCameraMQTT.info_reports = [self._s1_info()]
+        with patch.object(camera, "MQTT", FakeCameraMQTT):
+            result = camera.camera_status(self.cfg)
+        self.assertEqual(result["qualification_tier"], "experimental_readonly")
+        self.assertTrue(result["camera_present"])
+        self.assertTrue(result["stream_url_announced"])
+        self.assertEqual(result["stream_protocol"], "http-flv")
+        self.assertEqual(result["stream_port"], 18088)
+        self.assertFalse(result["hardware_camera_validated"])
+        self.assertNotIn(SECRET_TOKEN, repr(result))
+
+    def test_experimental_readonly_direct_flv_succeeds_without_capture_control(self):
+        server = LoopbackFLVServer()
+        self.addCleanup(server.close)
+        FakeCameraMQTT.info_reports = [self._s1_info(port=server.port)]
+        with patch.object(camera, "CAMERA_STREAM_PORT", server.port), \
+                patch.object(camera, "MQTT", FakeCameraMQTT):
+            buf = io.BytesIO()
+            pipe_res = camera.camera_pipe(self.cfg, buf, allow_start_capture=True)
+        self.assertEqual(buf.getvalue(), SYNTHETIC_FLV)
+        self.assertEqual(pipe_res["capture_mode"], "direct")
+        self.assertFalse(pipe_res["start_capture_used"])
+        self.assertFalse(pipe_res["stop_capture_sent"])
+        self.assertFalse(pipe_res["hardware_camera_validated"])
+        self.assertFalse(any(c[0] in ("start_video_capture_once", "stop_video_capture_once") for c in FakeCameraMQTT.calls))
+
+        # Direct snapshot also succeeds with hardware_camera_validated=False and zero capture control.
+        FakeCameraMQTT.calls = []
+        FakeCameraMQTT.info_reports = [self._s1_info(port=server.port)]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_ffmpeg = write_fake_ffmpeg(tmp_path)
+            out_path = tmp_path / "s1.png"
+            with patch.object(camera, "CAMERA_STREAM_PORT", server.port), \
+                    patch.object(camera, "MQTT", FakeCameraMQTT), \
+                    patch("kobra_lan.camera.shutil.which", return_value=str(fake_ffmpeg)):
+                snap = camera.camera_snapshot(self.cfg, out_path, allow_start_capture=True)
+            self.assertTrue(out_path.is_file())
+        self.assertEqual(snap["capture_mode"], "direct")
+        self.assertFalse(snap["start_capture_used"])
+        self.assertFalse(snap["stop_capture_sent"])
+        self.assertFalse(snap["hardware_camera_validated"])
+        self.assertFalse(any(c[0] in ("start_video_capture_once", "stop_video_capture_once") for c in FakeCameraMQTT.calls))
+
+    def test_experimental_readonly_forbids_start_capture_fallback_on_read_failure_or_missing_url(self):
+        # 1. Direct FLV returns 404 -> must exit 3 (CameraOperationError) with zero startCapture/stopCapture.
+        server = LoopbackFLVServer()
+        self.addCleanup(server.close)
+        server.status = 404
+        FakeCameraMQTT.info_reports = [self._s1_info(port=server.port)]
+        with patch.object(camera, "CAMERA_STREAM_PORT", server.port), \
+                patch.object(camera, "MQTT", FakeCameraMQTT):
+            with self.assertRaises(camera.CameraOperationError) as caught:
+                camera.camera_pipe(self.cfg, io.BytesIO(), allow_start_capture=True)
+        self.assertEqual(caught.exception.exit_code, 3)
+        self.assertIn("experimental_readonly", str(caught.exception))
+        self.assertFalse(any(c[0] in ("start_video_capture_once", "stop_video_capture_once") for c in FakeCameraMQTT.calls))
+
+        # 2. Missing rtspUrl -> must exit 3 (CameraOperationError) with zero startCapture/stopCapture.
+        FakeCameraMQTT.calls = []
+        FakeCameraMQTT.info_reports = [self._s1_info(include_url=False)]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_ffmpeg = write_fake_ffmpeg(tmp_path)
+            out_path = tmp_path / "s1.jpg"
+            with patch.object(camera, "MQTT", FakeCameraMQTT), \
+                    patch("kobra_lan.camera.shutil.which", return_value=str(fake_ffmpeg)):
+                with self.assertRaises(camera.CameraOperationError) as caught:
+                    camera.camera_snapshot(self.cfg, out_path, allow_start_capture=True)
+            self.assertEqual(caught.exception.exit_code, 3)
+            self.assertIn("experimental_readonly", str(caught.exception))
+            self.assertFalse(out_path.exists())
+            self.assertFalse(any(c[0] in ("start_video_capture_once", "stop_video_capture_once") for c in FakeCameraMQTT.calls))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,17 @@ title: "[Compatibility]: "
 body:
   - type: markdown
     attributes:
-      value: "Do not operate hardware just to fill this form. Only report authorized observations. Use SECURITY.md for vulnerabilities; remove all credentials and private state."
+      value: |
+        Do not operate hardware just to fill this form. Only report authorized observations. Use SECURITY.md for vulnerabilities.
+
+        `kobra-lan` is offline/LAN-first and sends **no automatic telemetry**. For known Anycubic LAN-family models (`20024` Kobra 3, `20025` Kobra S1, `20026` Kobra 3 Max, `20027` Kobra 3 V2, `20028` Kobra 4, `20029` Kobra S1 Max), pair read-only with `kobra-lan printer pair --name <name> --host <IPv4> --experimental-model` and collect sanitized `--json` outputs with:
+
+        - `kobra-lan --json --printer <name> doctor`
+        - `kobra-lan --json --printer <name> status`
+        - `kobra-lan --json --printer <name> slots list`
+        - `kobra-lan --json --printer <name> files info <filename>`
+
+        **Never** attach `config.json`, `profiles.json`, PEM certificates/keys, MQTT credentials, token-bearing URLs, or raw local receipts.
   - type: input
     id: versions
     attributes:
@@ -21,13 +31,13 @@ body:
     id: operations
     attributes:
       label: Operations observed and exact settings
-      description: Distinguish pairing, status, upload, start, physical completion and quality. Include slicer/profile/slot/options when applicable.
+      description: Distinguish pairing (default vs --experimental-model), doctor, status, slots list (onboard / single-spool / external ACE), files info/preview, light/camera, upload, start, physical completion and quality. Include slicer/profile/slot/options when applicable.
     validations:
       required: true
   - type: textarea
     id: evidence
     attributes:
       label: Sanitized evidence, failures and limitations
-      description: Include exit codes and whether activity was observed or uncertain. Never attach live receipts, keys or config.
+      description: Paste sanitized --json outputs (doctor, status, slots list, files info), exit codes, and whether activity was observed or uncertain. Never attach credentials, PEMs, config.json, token-bearing URLs, or raw live receipts.
     validations:
       required: true

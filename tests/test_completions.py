@@ -33,6 +33,17 @@ def read_terminal(master):
 
 class CompletionTests(unittest.TestCase):
     def test_offline_generation_covers_parser_metadata(self):
+        pair_help = io.StringIO()
+        with patch('kobra_lan.cli.Registry') as registry, \
+                patch('socket.create_connection', side_effect=AssertionError('network forbidden')), \
+                contextlib.redirect_stdout(pair_help):
+            with self.assertRaises(SystemExit) as exited:
+                main(['printer', 'pair', '--help'])
+        self.assertEqual(exited.exception.code, 0)
+        registry.assert_not_called()
+        self.assertIn('--experimental-model', pair_help.getvalue())
+        self.assertIn('20024-20029', pair_help.getvalue())
+
         parser = build_parser()
         nodes = metadata(parser)
         for shell in ('bash', 'zsh', 'fish'):
@@ -55,6 +66,8 @@ class CompletionTests(unittest.TestCase):
             self.assertIn('camera:snapshot', script)
             self.assertIn('camera:pipe', script)
             if shell == 'fish':
+                self.assertTrue(any('xprinter pair' in line and line.endswith(' -l experimental-model')
+                                    for line in script.splitlines()))
                 self.assertTrue(any('xprinter discover' in line and ' -l timeout -r' in line
                                     for line in script.splitlines()))
                 self.assertTrue(any('xprinter discover' in line and ' -l interface -r' in line
@@ -77,6 +90,9 @@ class CompletionTests(unittest.TestCase):
                 self.assertTrue(any('xprint watch' in line and line.endswith(' -l quiet')
                                     for line in script.splitlines()))
             else:
+                self.assertTrue(any("'printer pair') candidates=" in line
+                                    and '--experimental-model' in line
+                                    for line in script.splitlines()))
                 self.assertTrue(any("'printer discover') candidates=" in line
                                     and '--timeout' in line and '--interface' in line
                                     for line in script.splitlines()))

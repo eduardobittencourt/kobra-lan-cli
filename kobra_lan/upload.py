@@ -16,7 +16,13 @@ from .config import ProtocolError
 from .mqtt import MQTT
 from .printer import payload_data, sanitized, file_details, safe_file_details, list_files
 from .profiles import open_directory
-from .qualification import KOBRA_X, info_compatibility_issue, is_qualified_remote_model, matches_slicer_model_marker
+from .qualification import (
+    KOBRA_X,
+    info_compatibility_issue,
+    is_qualified_remote_model,
+    matches_slicer_model_marker,
+    require_qualified_tier,
+)
 
 MAX_FILE = 128 * 1024 * 1024
 ATTEMPT_SUFFIX = ".attempt"
@@ -160,6 +166,7 @@ def attempted(parent, sha256):
 
 
 def execute(config, path, expected_sha256, state_dir, remote_name=None):
+    require_qualified_tier(config, "files upload")
     data, manifest = describe(path, remote_name)
     if manifest["sha256"] != expected_sha256:
         raise ProtocolError("File SHA-256 differs from reviewed manifest")

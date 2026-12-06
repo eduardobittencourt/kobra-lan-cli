@@ -7,7 +7,12 @@ from .camera import validate_png_bytes, validate_png_output_path, write_png_outp
 from .config import ProtocolError
 from .mqtt import MQTT, MQTTClosed, validate_delete_filename
 from .printer import file_details, payload_data
-from .qualification import info_compatibility_issue, is_preview_hardware_validated
+from .qualification import (
+    QUALIFICATION_TIER_EXPERIMENTAL_READONLY,
+    QUALIFICATION_TIER_QUALIFIED,
+    info_compatibility_issue,
+    is_preview_hardware_validated,
+)
 from .watch import project_filename
 
 PREVIEW_KINDS = ("preview", "thumbnail")
@@ -120,10 +125,15 @@ def file_preview(config, *, filename=None, active=False, kind="preview", output_
         output_path=output_path,
         overwrite=overwrite,
     )
+    tier = getattr(config, "qualification_tier", QUALIFICATION_TIER_QUALIFIED)
     try:
         with MQTT(config) as client:
             info = payload_data(client.query("info", require_fresh=True))
-            if info_compatibility_issue(config.type_id, config.printer_id, info) is not None:
+            if info_compatibility_issue(config.type_id, config.printer_id, info, tier=tier) is not None:
+                if tier == QUALIFICATION_TIER_EXPERIMENTAL_READONLY:
+                    raise ProtocolError(
+                        "Fresh status could not establish experimental_readonly LAN-family model compatibility"
+                    )
                 raise ProtocolError("Fresh status could not establish qualified Kobra X identity and firmware")
             if active:
                 target_name = _resolve_active_filename(info)

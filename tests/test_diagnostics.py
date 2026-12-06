@@ -303,3 +303,82 @@ sys.exit(main(['--json', '--config', '/nonexistent-synthetic/config.json', 'doct
         report=json.loads(process.stdout)
         self.assertEqual(report['result']['checks'][1]['code'],'runtime_dependency_unavailable')
         self.assertNotIn('secret',process.stdout)
+
+    def test_experimental_readonly_profile_doctor_text_and_json(self):
+        from dataclasses import asdict
+        from kobra_lan.config import Config
+
+        with self.registry.lock():
+            path = self.registry.reserve('kobra-s1')
+            stage = path.parent / ('.pair-' + 'c' * 32)
+            stage.mkdir(mode=0o700, exist_ok=True)
+            for fname in ('client.crt', 'client.key'):
+                (stage / fname).write_text('synthetic-' + fname)
+                (stage / fname).chmod(0o600)
+            cfg = Config(
+                '192.0.2.25', 20025, 'SyntheticS1', 'secret-user', 'secret-password',
+                str(stage / 'client.crt'), str(stage / 'client.key'), 'c' * 64,
+                qualification_tier='experimental_readonly',
+            )
+            path.write_text(json.dumps(asdict(cfg)))
+            path.chmod(0o600)
+            self.registry.register('kobra-s1', '2.5.3.1')
+
+        s1_info = {
+            'model': 'Anycubic Kobra S1',
+            'version': '2.5.3.1',
+            'state': 'free',
+            'deviceId': 'SyntheticS1',
+            'modelId': 20025,
+        }
+
+        class S1MQTT(HealthyMQTT):
+            payload = s1_info
+            def query(self, kind):
+                self.calls.append(kind)
+                return {'code': 200, 'data': dict(self.payload)}
+
+        # Healthy experimental_readonly target passes with explicit disclosure in text and --json.
+        for mode in ([], ['--json']):
+            stdout = io.StringIO()
+            with patch('kobra_lan.cli.Registry', return_value=self.registry), \
+                    patch.object(d, 'MQTT', S1MQTT), \
+                    patch.object(d.socket, 'create_connection'), \
+                    redirect_stdout(stdout):
+                self.assertEqual(main([*mode, '--printer', 'kobra-s1', 'doctor']), 0)
+            out = stdout.getvalue()
+            if mode:
+                report = json.loads(out)
+                self.assertTrue(report['ok'])
+                self.assertTrue(report['result']['healthy'])
+                self.assertEqual(report['result']['target']['qualification_tier'], 'experimental_readonly')
+                compat = report['result']['checks'][-1]
+                self.assertEqual(compat['stage'], 'compatibility')
+                self.assertEqual(compat['status'], 'passed')
+                self.assertIn('experimental_readonly', compat['message'])
+                self.assertIn('not hardware-qualified', compat['message'])
+            else:
+                self.assertIn('Qualification tier: experimental_readonly', out)
+                self.assertIn('experimental_readonly', out)
+
+        # Mismatched model fails with outside_qualification and exit 2.
+        S1MQTT.payload = {**s1_info, 'model': 'Anycubic Kobra 3'}
+        stdout = io.StringIO()
+        with patch('kobra_lan.cli.Registry', return_value=self.registry), \
+                patch.object(d, 'MQTT', S1MQTT), \
+                patch.object(d.socket, 'create_connection'), \
+                redirect_stdout(stdout):
+            self.assertEqual(main(['--json', '--printer', 'kobra-s1', 'doctor']), 2)
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report['result']['checks'][-1]['code'], 'outside_qualification')
+
+        # Missing required version fails with qualification_incomplete and exit 2.
+        S1MQTT.payload = {'model': 'Anycubic Kobra S1', 'state': 'free', 'deviceId': 'SyntheticS1'}
+        stdout = io.StringIO()
+        with patch('kobra_lan.cli.Registry', return_value=self.registry), \
+                patch.object(d, 'MQTT', S1MQTT), \
+                patch.object(d.socket, 'create_connection'), \
+                redirect_stdout(stdout):
+            self.assertEqual(main(['--json', '--printer', 'kobra-s1', 'doctor']), 2)
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report['result']['checks'][-1]['code'], 'qualification_incomplete')

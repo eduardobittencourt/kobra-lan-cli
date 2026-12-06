@@ -36,9 +36,13 @@ package installation, use `kobra-lan` in place of `./kobra-lan`.
      rejects global `--config` and `--printer` selectors with exit `2`.
    - **Discovery trust and topology limits**: SSDP advertisements are
      **unauthenticated LAN broadcasts** (`unauthenticated: true`) and do **not**
-     report firmware version (`firmware_verified: false`). Unqualified models
-     are listed with `qualified_model: false` so you can see why pairing will
-     reject them. Multicast discovery works only within the same local network
+     report firmware version (`firmware_verified: false`). Each candidate
+     reports both `qualified_model` (`true` only for Kobra X `20030`) and
+     `known_lan_family` (`true` for known Anycubic LAN-mode FDM models
+     `20024`–`20030`, `false` otherwise). Unqualified models show
+     `qualified_model: false` so you can see why default pairing rejects them
+     and whether opt-in `--experimental-model` read-only pairing applies.
+     Multicast discovery works only within the same local network
      segment; across routed VLANs, Wi-Fi client isolation, VPNs, firewalls
      blocking UDP `1900`, or multi-homed hosts whose default route points
      elsewhere (without `--interface IPv4`), discovery exits `0` with an empty
@@ -63,8 +67,10 @@ package installation, use `kobra-lan` in place of `./kobra-lan`.
    ```
 
    `doctor` runs eight read-only checks (`configuration` through
-   `compatibility`) and confirms Kobra X model `20030` / firmware `2.0.2.2`
-   qualification before `status` queries live printer state.
+   `compatibility`) and confirms Kobra X model `20030` / qualified firmware
+   (`2.0.2.2` or `2.0.2.8`)—or, for an `--experimental-model` profile,
+   experimental read-only compatibility—before `status` queries live printer
+   state.
 
 ### LAN onboarding and initial trust
 
@@ -101,12 +107,45 @@ use another unused name. Existing names or destinations fail with exit 2 before
 network access. The first profile is selected only when `--default` is explicit;
 otherwise use `--printer NAME` or `printer use NAME` before network operations.
 
-Initial qualification is limited to Kobra X model 20030 / firmware 2.0.2.2.
+Default qualification is limited to Kobra X model 20030 / firmware 2.0.2.2 and 2.0.2.8.
 Pairing observes TLS using the provisioned client certificate, then requires
 explicit acceptance of the observed server SHA-256 fingerprint. Only `y` or
 `yes` accepts interactively; empty input, EOF or noninteractive input refuses.
 Unattended setup requires an exact `--trust-sha256` value of 64 hexadecimal
 digits. Malformed or mismatched pins fail and never fall back to a prompt.
+
+### Experimental read-only pairing (`--experimental-model`)
+
+Owners of other known Anycubic LAN-mode FDM family models—Kobra 3 (`20024`),
+Kobra S1 (`20025`), Kobra 3 Max (`20026`), Kobra 3 V2 (`20027`), Kobra 4
+(`20028`), and Kobra S1 Max (`20029`)—can opt in explicitly to an
+`experimental_readonly` profile:
+
+```sh
+./kobra-lan printer pair --name kobra-s1 --host 192.0.2.25 --experimental-model
+```
+
+- **Default pairing stays unchanged**: Omitting `--experimental-model`
+  continues to accept only qualified Kobra X (`20030`) hardware.
+- **No accidental downgrade**: Passing `--experimental-model` against Kobra X
+  (`20030`) is rejected with exit `2` so qualified hardware is never downgraded;
+  unknown model IDs outside `20024`–`20029` are also rejected with exit `2`.
+- **Same trust and privacy rules**: TLS certificate pinning, interactive
+  fingerprint consent (with an explicit `experimental_readonly` notice on
+  stderr), `--trust-sha256`, `0600`/`0700` storage, and no-overwrite atomic
+  publication remain unchanged.
+- **Strict read-only boundary**: Profiles paired with `--experimental-model`
+  record `qualification_tier: "experimental_readonly"` in `config.json` and
+  `profiles.json` (surfaced by `printer list`, `printer info`, and `doctor`).
+  Only read-only inspection commands (`doctor`, `status`, `slots list`,
+  `light status`, `camera status`, direct read-only `camera snapshot`/`pipe`,
+  `files list`/`info`/`preview`, `print watch`, and offline `jobs list`/`info`)
+  are allowed; every mutating command (`light on`/`off`, `files upload`,
+  `files delete`, `print plan`, `print start`, `print pause`/`resume`/`cancel`,
+  and camera `video/startCapture`/`stopCapture` fallback) is blocked with exit
+  `2` (or exit `3` when direct FLV camera read fails). See the
+  [compatibility matrix](compatibility.md) for current evidence tiers and
+  how to contribute sanitized `--json` observations.
 
 The TLS handshake sends the client certificate, but never its private key.
 MQTT username/password are sent only on a subsequent connection after the
@@ -134,7 +173,8 @@ privately and verify no config references it before manual cleanup. Never promot
 
 Pairing stores configuration in `~/.config/kobra-lan/profiles/<name>/config.json`, with file permissions 0600 and directory permissions 0700. Fields:
 
-- `host`: printer LAN IPv4 address; `type_id`: 20030; `printer_id`: device identity returned by LAN provisioning.
+- `host`: printer LAN IPv4 address; `type_id`: `20030` for qualified Kobra X (or `20024`–`20029` for `experimental_readonly`); `printer_id`: device identity returned by LAN provisioning.
+- `qualification_tier`: `"qualified"` (default when omitted in existing Kobra X configs) or `"experimental_readonly"`.
 - `mqtt_username`, `mqtt_password`: per-device LAN credentials.
 - `client_cert`, `client_key`: paths to private PEM files, with permissions 0600.
 - `tls_sha256`: SHA-256 of the MQTT server's DER certificate, obtained through a trusted path.
