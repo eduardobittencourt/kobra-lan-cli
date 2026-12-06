@@ -604,8 +604,9 @@ class QualificationRegistryTests(unittest.TestCase):
             )
             for label, payload in invalid_cases:
                 with self.subTest(case=label):
+                    cfg_path = write_cfg(f"bad_{label.replace(' ', '_')}.json", payload)
                     with self.assertRaises(ProtocolError):
-                        Config.load(write_cfg(f"bad_{label.replace(' ', '_')}.json", payload))
+                        Config.load(cfg_path)
 
 
 if __name__ == "__main__":

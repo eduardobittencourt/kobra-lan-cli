@@ -198,18 +198,19 @@ class CryptoTests(unittest.TestCase):
         """Opt-in experimental=True accepts 20024-20029 and rejects Kobra X and unknown IDs."""
         for model_id in (20024, 20025, 20026, 20027, 20028, 20029):
             with self.subTest(model_id=model_id):
-                data = {**self.bundle, 'modelId': model_id}
+                encrypted = encrypt({**self.bundle, 'modelId': model_id})
                 # Default qualified provisioning rejects experimental models with an opt-in hint.
                 with self.assertRaisesRegex(ProtocolError, '--experimental-model'):
-                    p.decode_bundle(TOKEN, encrypt(data))
+                    p.decode_bundle(TOKEN, encrypted)
                 # Explicit experimental=True succeeds cleanly.
-                result = p.decode_bundle(TOKEN, encrypt(data), experimental=True)
+                result = p.decode_bundle(TOKEN, encrypted, experimental=True)
                 self.assertEqual(result.model_id, model_id)
                 self.assertEqual(result.device_id, 'Synthetic01')
 
         # Kobra X (20030) must not be downgraded via experimental=True.
+        encrypted_kobra_x = encrypt(self.bundle)
         with self.assertRaisesRegex(ProtocolError, 'without --experimental-model'):
-            p.decode_bundle(TOKEN, encrypt(self.bundle), experimental=True)
+            p.decode_bundle(TOKEN, encrypted_kobra_x, experimental=True)
 
         # Unknown IDs remain rejected even with experimental=True.
         for bad in (20023, 20031, 99999, '20099'):

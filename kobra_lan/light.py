@@ -50,39 +50,38 @@ class LightUncertain(ProtocolError):
         self.exit_code = exit_code if exit_code in (2, 3, 130) else 2
 
 
+def _parse_light_entry(entry):
+    if not isinstance(entry, dict):
+        raise ProtocolError(UNSUPPORTED_LIGHT_SCHEMA)
+    light_type = entry.get("type")
+    status = entry.get("status")
+    brightness = entry.get("brightness")
+    if (
+        type(light_type) is not int
+        or not (1 <= light_type <= 16)
+        or type(status) is not int
+        or status not in (0, 1)
+        or type(brightness) is not int
+        or not (0 <= brightness <= 100)
+    ):
+        raise ProtocolError(UNSUPPORTED_LIGHT_SCHEMA)
+    return {
+        "present": True,
+        "state": "on" if status == 1 else "off",
+        "brightness": brightness,
+        "light_type": light_type,
+    }
+
+
 def parse_light_report(data, *, preferred_type=CHAMBER_LIGHT_TYPE, allow_single_fallback=False):
     """Validate and sanitize a light/query report payload for the chamber LED."""
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or not isinstance(data.get("lights"), list):
         raise ProtocolError(UNSUPPORTED_LIGHT_SCHEMA)
-    lights = data.get("lights")
-    if not isinstance(lights, list):
-        raise ProtocolError(UNSUPPORTED_LIGHT_SCHEMA)
-    validated = []
-    chamber = None
-    for entry in lights:
-        if not isinstance(entry, dict):
-            raise ProtocolError(UNSUPPORTED_LIGHT_SCHEMA)
-        light_type = entry.get("type")
-        status = entry.get("status")
-        brightness = entry.get("brightness")
-        if (
-            type(light_type) is not int
-            or not (1 <= light_type <= 16)
-            or type(status) is not int
-            or status not in (0, 1)
-            or type(brightness) is not int
-            or not (0 <= brightness <= 100)
-        ):
-            raise ProtocolError(UNSUPPORTED_LIGHT_SCHEMA)
-        parsed = {
-            "present": True,
-            "state": "on" if status == 1 else "off",
-            "brightness": brightness,
-            "light_type": light_type,
-        }
-        validated.append(parsed)
-        if preferred_type is not None and light_type == preferred_type and chamber is None:
-            chamber = parsed
+    validated = [_parse_light_entry(entry) for entry in data["lights"]]
+    chamber = next(
+        (entry for entry in validated if preferred_type is not None and entry["light_type"] == preferred_type),
+        None,
+    )
     if chamber is None and allow_single_fallback and len(validated) == 1:
         chamber = validated[0]
     if chamber is None:
