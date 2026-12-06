@@ -10,12 +10,21 @@ from types import MappingProxyType
 
 QUALIFIED_FIRMWARE = "2.0.2.2"
 QUALIFIED_FIRMWARES = frozenset({"2.0.2.2", "2.0.2.8"})
+QUALIFICATION_TIER_QUALIFIED = "qualified"
+QUALIFICATION_TIER_EXPERIMENTAL_READONLY = "experimental_readonly"
+QUALIFICATION_TIERS = frozenset(
+    {QUALIFICATION_TIER_QUALIFIED, QUALIFICATION_TIER_EXPERIMENTAL_READONLY}
+)
 _FW_2_0_2_2 = frozenset({"2.0.2.2"})
 _FW_2_0_2_8 = frozenset({"2.0.2.8"})
 _PLA_HIGH_SPEED_MATERIALS = frozenset({"PLA High Speed"})
 _PETG_MATERIALS = frozenset({"PETG"})
 _SINGLE_SLOT_1 = frozenset({((0, 1),)})
 _SINGLE_SLOT_4 = frozenset({((0, 4),)})
+
+
+class ProtocolError(Exception):
+    pass
 
 
 @dataclass(frozen=True)
@@ -45,7 +54,7 @@ class PrinterQualification:
     firmware_versions: frozenset[str]
     slicer_name: str
     gcode_model_marker: bytes
-    onboard_box: OnboardBoxTopology
+    onboard_box: OnboardBoxTopology | None
     start_evidence: tuple[StartHardwareEvidence, ...]
     control_hardware_validated: bool
     delete_hardware_validated: bool
@@ -59,6 +68,7 @@ class PrinterQualification:
     discovery_validated_firmwares: frozenset[str] = frozenset()
     light_validated_firmwares: frozenset[str] = frozenset()
     preview_validated_firmwares: frozenset[str] = frozenset()
+    chamber_light_type: int | None = None
 
 
 KOBRA_X = PrinterQualification(
@@ -120,13 +130,56 @@ KOBRA_X = PrinterQualification(
     discovery_validated_firmwares=_FW_2_0_2_2,
     light_validated_firmwares=_FW_2_0_2_8,
     preview_validated_firmwares=_FW_2_0_2_8,
+    chamber_light_type=3,
 )
 
+
+def _experimental_lan_printer(model_id, model_name, short_name, *, chamber_light_type=1):
+    return PrinterQualification(
+        model_id=model_id,
+        model_name=model_name,
+        short_name=short_name,
+        firmware_versions=frozenset(),
+        slicer_name="AnycubicSlicerNext",
+        gcode_model_marker=f"; printer_model = {model_name}".encode("ascii"),
+        onboard_box=None,
+        start_evidence=(),
+        control_hardware_validated=False,
+        delete_hardware_validated=False,
+        camera_hardware_validated=False,
+        discovery_hardware_validated=False,
+        light_hardware_validated=False,
+        preview_hardware_validated=False,
+        chamber_light_type=chamber_light_type,
+    )
+
+
+KOBRA_3 = _experimental_lan_printer(20024, "Anycubic Kobra 3", "Kobra 3")
+KOBRA_S1 = _experimental_lan_printer(20025, "Anycubic Kobra S1", "Kobra S1")
+KOBRA_3_MAX = _experimental_lan_printer(20026, "Anycubic Kobra 3 Max", "Kobra 3 Max")
+KOBRA_3_V2 = _experimental_lan_printer(20027, "Anycubic Kobra 3 V2", "Kobra 3 V2")
+KOBRA_4 = _experimental_lan_printer(20028, "Anycubic Kobra 4", "Kobra 4")
+KOBRA_S1_MAX = _experimental_lan_printer(20029, "Anycubic Kobra S1 Max", "Kobra S1 Max")
+
 QUALIFIED_PRINTERS = MappingProxyType({KOBRA_X.model_id: KOBRA_X})
+EXPERIMENTAL_LAN_PRINTERS = MappingProxyType(
+    {
+        printer.model_id: printer
+        for printer in (KOBRA_3, KOBRA_S1, KOBRA_3_MAX, KOBRA_3_V2, KOBRA_4, KOBRA_S1_MAX)
+    }
+)
+ALL_KNOWN_LAN_PRINTERS = MappingProxyType(
+    {**EXPERIMENTAL_LAN_PRINTERS, **QUALIFIED_PRINTERS}
+)
 QUALIFICATION_SUMMARY = (
     f"{KOBRA_X.short_name} model {KOBRA_X.model_id} / "
     f"firmware {', '.join(sorted(KOBRA_X.firmware_versions))}"
 )
+
+
+def is_valid_qualification_tier(tier):
+    """Return True when tier is a recognized qualification tier constant."""
+    return type(tier) is str and tier in QUALIFICATION_TIERS
 
 
 def qualification_for_model_id(model_id):
@@ -136,34 +189,103 @@ def qualification_for_model_id(model_id):
     return QUALIFIED_PRINTERS.get(model_id)
 
 
-def _parse_qualified_model_id(value):
+def experimental_printer_for_model_id(model_id):
+    """Return the experimental LAN-family PrinterQualification for model_id, or None."""
+    if type(model_id) is not int:
+        return None
+    return EXPERIMENTAL_LAN_PRINTERS.get(model_id)
+
+
+def known_lan_printer_for_model_id(model_id):
+    """Return the known LAN-family PrinterQualification (qualified or experimental), or None."""
+    if type(model_id) is not int:
+        return None
+    return ALL_KNOWN_LAN_PRINTERS.get(model_id)
+
+
+def printer_profile_for_tier(model_id, tier=QUALIFICATION_TIER_QUALIFIED):
+    """Return the immutable PrinterQualification matching model_id under tier, or None."""
+    if tier == QUALIFICATION_TIER_QUALIFIED:
+        return qualification_for_model_id(model_id)
+    if tier == QUALIFICATION_TIER_EXPERIMENTAL_READONLY:
+        return experimental_printer_for_model_id(model_id)
+    return None
+
+
+def _parse_model_id(value, registry):
     if type(value) is int:
-        return value if value in QUALIFIED_PRINTERS else None
+        return value if value in registry else None
     if type(value) is str:
-        for model_id in QUALIFIED_PRINTERS:
+        for model_id in registry:
             if value == str(model_id):
                 return model_id
     return None
 
 
-def normalize_qualified_model_id(values):
-    """Normalize one or more candidate modelId/modeId values to a single qualified int ID."""
+def _normalize_model_id(values, registry):
     items = list(values)
     if not items:
         return None
-    parsed = [_parse_qualified_model_id(value) for value in items]
+    parsed = [_parse_model_id(value, registry) for value in items]
     if any(item is None for item in parsed) or len(set(parsed)) != 1:
         return None
     return parsed[0]
 
 
-def is_qualified_profile_firmware(version):
-    """Accept None or any firmware version declared by a qualified printer profile."""
+def normalize_qualified_model_id(values):
+    """Normalize one or more candidate modelId/modeId values to a single qualified int ID."""
+    return _normalize_model_id(values, QUALIFIED_PRINTERS)
+
+
+def normalize_experimental_model_id(values):
+    """Normalize one or more candidate modelId/modeId values to a single experimental LAN int ID."""
+    return _normalize_model_id(values, EXPERIMENTAL_LAN_PRINTERS)
+
+
+def normalize_known_lan_model_id(values):
+    """Normalize one or more candidate modelId/modeId values to any known LAN-family int ID."""
+    return _normalize_model_id(values, ALL_KNOWN_LAN_PRINTERS)
+
+
+def is_valid_firmware_string(version):
+    """Return True for a valid non-empty printable ASCII firmware version (1..80 chars)."""
+    return (
+        type(version) is str
+        and 0 < len(version) <= 80
+        and version.isascii()
+        and version.isprintable()
+        and version.strip() == version
+    )
+
+
+def is_qualified_profile_firmware(version, *, tier=QUALIFICATION_TIER_QUALIFIED):
+    """Accept None or a firmware version valid for the requested qualification tier."""
+    if not is_valid_qualification_tier(tier):
+        return False
     if version is None:
         return True
+    if tier == QUALIFICATION_TIER_EXPERIMENTAL_READONLY:
+        return is_valid_firmware_string(version)
     return type(version) is str and any(
         version in profile.firmware_versions for profile in QUALIFIED_PRINTERS.values()
     )
+
+
+def chamber_light_type_for_model_id(model_id, *, tier=QUALIFICATION_TIER_QUALIFIED):
+    """Return the configured chamber light type for model_id under tier, or None."""
+    profile = printer_profile_for_tier(model_id, tier)
+    return profile.chamber_light_type if profile is not None else None
+
+
+def require_qualified_tier(config, operation):
+    """Reject non-qualified profiles before acquiring locks or mutating printer state."""
+    tier = getattr(config, "qualification_tier", QUALIFICATION_TIER_QUALIFIED)
+    model_id = getattr(config, "type_id", None)
+    if tier != QUALIFICATION_TIER_QUALIFIED or qualification_for_model_id(model_id) is None:
+        raise ProtocolError(
+            f"{operation} is a mutating operation and requires qualified hardware "
+            f"({QUALIFICATION_SUMMARY}); experimental_readonly profiles allow read-only commands only"
+        )
 
 
 def _valid_printer_state(state):
@@ -175,22 +297,28 @@ def _valid_printer_state(state):
     )
 
 
-def info_compatibility_issue(model_id, printer_id, info):
-    """Evaluate fresh MQTT info report against a qualified printer profile.
+def info_compatibility_issue(model_id, printer_id, info, *, tier=QUALIFICATION_TIER_QUALIFIED):
+    """Evaluate fresh MQTT info report against a qualified or experimental_readonly profile.
 
-    Returns None when qualified, 'outside_qualification' on any conflict or
-    unqualified target, or 'qualification_incomplete' when required fields are
+    Returns None when compatible for the tier, 'outside_qualification' on any conflict
+    or unsupported target, or 'qualification_incomplete' when required fields are
     omitted without conflicting values.
     """
-    profile = qualification_for_model_id(model_id)
+    profile = printer_profile_for_tier(model_id, tier)
     if profile is None or not isinstance(info, Mapping):
         return "outside_qualification"
     model = info.get("model")
     version = info.get("version")
     state = info.get("state")
+    if tier == QUALIFICATION_TIER_QUALIFIED:
+        version_invalid = version is not None and (
+            type(version) is not str or version not in profile.firmware_versions
+        )
+    else:
+        version_invalid = version is not None and not is_valid_firmware_string(version)
     if (
         (model is not None and model != profile.model_name)
-        or (version is not None and (type(version) is not str or version not in profile.firmware_versions))
+        or version_invalid
         or any(
             type(info[key]) not in (int, str) or str(info[key]) != str(profile.model_id)
             for key in ("modelId", "modeId")

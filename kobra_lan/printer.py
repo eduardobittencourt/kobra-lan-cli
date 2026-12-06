@@ -5,6 +5,11 @@ import math
 from .cli_output import safe_text
 from .config import ProtocolError
 from .mqtt import MQTT, MQTTClosed, MQTTFailure, MQTTIOFailure, TASKID_RE
+from .qualification import (
+    QUALIFICATION_TIER_EXPERIMENTAL_READONLY,
+    QUALIFICATION_TIER_QUALIFIED,
+    chamber_light_type_for_model_id,
+)
 
 PRINT_SPEED_LABELS = {
     1: "quiet",
@@ -211,14 +216,32 @@ def _transport_broken(error):
     )
 
 
-def _query_optional_telemetry(client):
+def _query_optional_telemetry(client, config=None):
     """Best-effort read-only light and peripheral queries over an already-open MQTT session."""
-    from .light import parse_light_report
+    from .light import CHAMBER_LIGHT_TYPE, parse_light_report
+
+    tier = (
+        getattr(config, "qualification_tier", QUALIFICATION_TIER_QUALIFIED)
+        if config is not None
+        else QUALIFICATION_TIER_QUALIFIED
+    )
+    preferred_type = (
+        chamber_light_type_for_model_id(config.type_id, tier=tier)
+        if config is not None
+        else CHAMBER_LIGHT_TYPE
+    )
+    if preferred_type is None:
+        preferred_type = CHAMBER_LIGHT_TYPE
+    allow_single_fallback = tier == QUALIFICATION_TIER_EXPERIMENTAL_READONLY
 
     light = dict(UNAVAILABLE_LIGHT)
     peripherals = dict(UNAVAILABLE_PERIPHERALS)
     try:
-        light = parse_light_report(payload_data(client.query("light")))
+        light = parse_light_report(
+            payload_data(client.query("light")),
+            preferred_type=preferred_type,
+            allow_single_fallback=allow_single_fallback,
+        )
     except (ProtocolError, OSError) as error:
         if _transport_broken(error):
             return light, peripherals
@@ -230,12 +253,14 @@ def _query_optional_telemetry(client):
 
 
 def snapshot(config):
+    tier = getattr(config, "qualification_tier", QUALIFICATION_TIER_QUALIFIED)
     with MQTT(config) as client:
         info = payload_data(client.query("info"))
         # Idle firmware ACKs print/query without a report; info is authoritative.
-        light, peripherals = _query_optional_telemetry(client)
+        light, peripherals = _query_optional_telemetry(client, config)
         project = info.get("project")
         return {
+            "qualification_tier": tier,
             "identity": public_info(config),
             "info": sanitized(info),
             "fans": sanitize_fans(info),

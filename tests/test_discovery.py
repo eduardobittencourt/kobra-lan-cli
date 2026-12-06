@@ -106,6 +106,7 @@ class ParseSSDPResponseTests(unittest.TestCase):
                 "mac": "aa:bb:cc:dd:ee:01",
                 "ctrl_type": "lan",
                 "qualified_model": True,
+                "known_lan_family": True,
                 "firmware_verified": False,
                 "unauthenticated": True,
             },
@@ -130,6 +131,7 @@ class ParseSSDPResponseTests(unittest.TestCase):
         self.assertEqual(parsed["model_id"], 20025)
         self.assertEqual(parsed["model_name"], "Other Model")
         self.assertFalse(parsed["qualified_model"])
+        self.assertTrue(parsed["known_lan_family"])
         self.assertFalse(parsed["firmware_verified"])
         self.assertTrue(parsed["unauthenticated"])
         self.assertIsNone(parsed["mac"])
@@ -138,6 +140,18 @@ class ParseSSDPResponseTests(unittest.TestCase):
         self.assertNotIn("TRAILING_TOKEN", parsed["device_name"])
         self.assertNotIn("SECOND_LINE", parsed["device_name"])
         self.assertNotIn("SECRET-CN", repr(parsed))
+
+    def test_unrecognized_model_id_reports_not_known_lan_family(self):
+        for query in (
+            "ctrlType=lan&deviceName=Unknown&ip=192.0.2.30&modelId=20099&modelName=Unknown",
+            "ctrlType=lan&deviceName=Unknown&ip=192.0.2.30&modelName=Unknown",
+        ):
+            with self.subTest(query=query):
+                raw = _reply(host="192.0.2.30", query=query)
+                parsed = d.parse_ssdp_response(raw, "192.0.2.30")
+                self.assertFalse(parsed["qualified_model"])
+                self.assertFalse(parsed["known_lan_family"])
+                self.assertFalse(parsed["firmware_verified"])
 
     def test_rejects_spoofed_non_lan_wrong_st_and_malformed_replies(self):
         cases = (
@@ -242,7 +256,9 @@ class DiscoverPrintersTests(unittest.TestCase):
         self.assertEqual(len(result["limitations"]), 2)
         self.assertEqual([p["host"] for p in result["printers"]], ["192.0.2.10", "192.0.2.20"])
         self.assertTrue(result["printers"][0]["qualified_model"])
+        self.assertTrue(result["printers"][0]["known_lan_family"])
         self.assertFalse(result["printers"][1]["qualified_model"])
+        self.assertTrue(result["printers"][1]["known_lan_family"])
         self.assertNotIn("SYNTHETIC-CN-SECRET", repr(result))
         self.assertNotIn("http://", repr(result))
 

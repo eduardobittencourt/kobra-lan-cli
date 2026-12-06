@@ -429,6 +429,69 @@ class StoredFilePreviewTests(unittest.TestCase):
         self.assertEqual(list(victim_dir.iterdir()), [])
         self.assertEqual(list(moved_dir.iterdir()), [])
 
+    def test_experimental_readonly_files_preview_list_and_info_succeed(self):
+        import contextlib
+        import io
+        import json
+        from kobra_lan.cli import main
+
+        exp_cfg = make_config()
+        exp_cfg.type_id = 20025
+        exp_cfg.printer_id = "SyntheticS1"
+        exp_cfg.qualification_tier = "experimental_readonly"
+
+        FakePreviewMQTT.info_data = {
+            "model": "Anycubic Kobra S1",
+            "version": "2.5.3.1",
+            "state": "free",
+            "deviceId": "SyntheticS1",
+            "modelId": 20025,
+        }
+        out = self.root / "s1-preview.png"
+        with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
+            result = previews.file_preview(exp_cfg, filename="benchy.gcode", output_path=out)
+        self.assertEqual(result["model"], "Anycubic Kobra S1")
+        self.assertEqual(result["firmware"], "2.5.3.1")
+        self.assertFalse(result["hardware_preview_validated"])
+        self.assertEqual(out.read_bytes(), self.png_preview)
+
+        # CLI files list and files info work read-only on experimental_readonly profiles.
+        class ReadOnlyFilesMQTT:
+            def __init__(self, cfg):
+                self.cfg = cfg
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def query(self, kind, action="query", data=None):
+                if (kind, action) == ("file", "listLocal"):
+                    return {"code": 200, "data": {"records": [{"filename": "benchy.gcode", "size": 1234, "is_dir": False}]}}
+                if (kind, action) == ("file", "fileDetails"):
+                    return {"code": 200, "data": {
+                        "filename": "benchy.gcode",
+                        "file_details": {
+                            "file_size": 1234,
+                            "printer_model": "Anycubic Kobra S1",
+                            "png_image": base64.b64encode(self.png_bytes).decode("ascii"),
+                        },
+                    }}
+                raise AssertionError(f"Unexpected query {(kind, action)}")
+
+        ReadOnlyFilesMQTT.png_bytes = self.png_preview
+        for argv, expected_key in (
+            (["--json", "files", "list"], "records"),
+            (["--json", "files", "info", "benchy.gcode"], "previews"),
+        ):
+            stdout = io.StringIO()
+            with patch("kobra_lan.cli.Registry") as reg, \
+                    patch("kobra_lan.cli.MQTT", ReadOnlyFilesMQTT), \
+                    contextlib.redirect_stdout(stdout):
+                reg.return_value.access.return_value.__enter__.return_value = (exp_cfg, {})
+                self.assertEqual(main(argv), 0)
+            payload = json.loads(stdout.getvalue())
+            self.assertTrue(payload["ok"])
+            self.assertIn(expected_key, payload["result"])
+
 
 if __name__ == "__main__":
     unittest.main()

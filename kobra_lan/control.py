@@ -16,7 +16,11 @@ import time
 from .config import ProtocolError, validate_filename
 from .mqtt import MQTT, TASKID_RE, mqtt_failure_exit_code
 from .printer import payload_data, sanitized
-from .qualification import info_compatibility_issue, is_control_hardware_validated
+from .qualification import (
+    info_compatibility_issue,
+    is_control_hardware_validated,
+    require_qualified_tier,
+)
 from .upload import device_lock, ensure_directory_bound
 from .watch import PREPARATION_STATES, project_filename
 
@@ -89,6 +93,7 @@ def control_print(config, action, state_dir, *, expected_filename=None):
         raise ProtocolError("Unsupported print control action")
     if expected_filename is not None:
         expected_filename = validate_filename(expected_filename)
+    require_qualified_tier(config, f"print {action}")
     device_digest = hashlib.sha256(config.printer_id.encode()).hexdigest()
     device_dir = Path(state_dir) / device_digest[:16]
     with ExitStack() as resources:

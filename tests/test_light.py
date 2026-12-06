@@ -279,6 +279,69 @@ class SetLightTests(unittest.TestCase):
                     set_light(self.cfg, "on", self.state_dir)
         mqtt_cls.assert_not_called()
 
+    def test_experimental_readonly_light_status_and_blocked_toggle(self):
+        exp_cfg = qualified_config()
+        exp_cfg.type_id = 20025
+        exp_cfg.printer_id = "SyntheticS1"
+        exp_cfg.qualification_tier = "experimental_readonly"
+
+        s1_info = {"code": 200, "data": {
+            "model": "Anycubic Kobra S1",
+            "version": "2.5.3.1",
+            "state": "free",
+            "deviceId": "SyntheticS1",
+            "modelId": 20025,
+        }}
+
+        # 1. Preferred channel type=1 succeeds with hardware_light_validated=False.
+        self.client.reset_mock()
+        self.client.query.side_effect = [
+            s1_info,
+            light_report(lights=[{"type": 1, "status": 1, "brightness": 100}, {"type": 2, "status": 0, "brightness": 0}]),
+        ]
+        with patch("kobra_lan.light.MQTT", return_value=self.session):
+            result = light_status(exp_cfg)
+        self.assertEqual(result["qualification_tier"], "experimental_readonly")
+        self.assertTrue(result["light_present"])
+        self.assertEqual(result["light_state"], "on")
+        self.assertEqual(result["brightness"], 100)
+        self.assertEqual(result["light_type"], 1)
+        self.assertFalse(result["hardware_light_validated"])
+
+        # 2. Single-channel read-only fallback surfaces another valid type (e.g. type=2) when only one entry exists.
+        self.client.reset_mock()
+        self.client.query.side_effect = [
+            s1_info,
+            light_report(lights=[{"type": 2, "status": 1, "brightness": 75}]),
+        ]
+        with patch("kobra_lan.light.MQTT", return_value=self.session):
+            fallback = light_status(exp_cfg)
+        self.assertTrue(fallback["light_present"])
+        self.assertEqual(fallback["light_type"], 2)
+        self.assertEqual(fallback["brightness"], 75)
+        self.assertFalse(fallback["hardware_light_validated"])
+
+        # 3. Multiple non-preferred entries do not guess; reports present=False cleanly.
+        self.client.reset_mock()
+        self.client.query.side_effect = [
+            s1_info,
+            light_report(lights=[{"type": 2, "status": 1, "brightness": 75}, {"type": 4, "status": 0, "brightness": 0}]),
+        ]
+        with patch("kobra_lan.light.MQTT", return_value=self.session):
+            ambiguous = light_status(exp_cfg)
+        self.assertFalse(ambiguous["light_present"])
+        self.assertIsNone(ambiguous["light_type"])
+
+        # 4. light on and light off fail with ProtocolError BEFORE locking or opening MQTT.
+        for action in ("on", "off"):
+            with self.subTest(action=action), \
+                    patch("kobra_lan.light.device_lock") as lock_fn, \
+                    patch("kobra_lan.light.MQTT") as mqtt_cls:
+                with self.assertRaisesRegex(ProtocolError, "qualified hardware"):
+                    set_light(exp_cfg, action, self.state_dir)
+                lock_fn.assert_not_called()
+                mqtt_cls.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,18 +38,18 @@ from a filename or network acknowledgement.
 
 | Command | Result shape |
 | --- | --- |
-| `printer discover` | `protocol: "ssdp"`, `search_target: "ac:3dprinter:fdm"`, `timeout_seconds`, nullable `interface`, `hardware_discovery_validated`, `unauthenticated_lan_advertisement: true`, `firmware_verified: false`, sanitized `printers` array (`host`, `port`, `model_id`, `model_name`, `device_name`, `mac`, `ctrl_type`, `qualified_model`, `firmware_verified: false`, `unauthenticated: true`), and `limitations` (omits raw `LOCATION` URLs and `cn`) |
-| `printer pair` | `config_path`, `model_id`, `firmware`, `tls_sha256`, plus named `name`/`default` |
-| `printer list` | `profiles` array, `default` (null or named selection); entries report availability |
-| `printer info` | Selection metadata, `config_path`, `available`, host/device/model/firmware/pin metadata |
+| `printer discover` | `protocol: "ssdp"`, `search_target: "ac:3dprinter:fdm"`, `timeout_seconds`, nullable `interface`, `hardware_discovery_validated`, `unauthenticated_lan_advertisement: true`, `firmware_verified: false`, sanitized `printers` array (`host`, `port`, `model_id`, `model_name`, `device_name`, `mac`, `ctrl_type`, `qualified_model`, `known_lan_family`, `firmware_verified: false`, `unauthenticated: true`), and `limitations` (omits raw `LOCATION` URLs and `cn`) |
+| `printer pair` | `config_path`, `model_id`, `qualification_tier`, `firmware`, `tls_sha256`, plus named `name`/`default` |
+| `printer list` | `profiles` array (with `qualification_tier`), `default` (null or named selection); entries report availability |
+| `printer info` | Selection metadata, `config_path`, `available`, `qualification_tier`, host/device/model/firmware/pin metadata |
 | `printer use` | `name`, `default` |
 | `printer remove` | `name`, `registration_removed`, `deleted_files`, `preserved_files`, cleanup outcome |
-| `doctor` | Inner `version: 1`, safe `target`, ordered `checks`, `healthy` |
-| `status` | `identity`, sanitized `info`, `fans` (`part_pct`, `aux_pct`), `print_speed` (`mode`, `label`), best-effort `light` (`present`, `state`, `brightness`, `light_type`), best-effort `peripherals` (`camera_present`, `multi_color_box_present`, `usb_disk_present`), additive `storage` (`total_mb`, `used_mb`) and `network` (`wifi_signal_dbm`) (populated live when emitted in `info`, `null` on idle FW `2.0.2.2`/`2.0.2.8`), nullable `print` (including validated `remain_time`, `print_time`, `supplies_usage`), and `last_print` |
-| `slots list` | `device_digest`, `model`, `firmware`, `printer_state`, onboard box summary (`box_id: -1`, `box_kind: "onboard"`, `slot_count: 4`, `loaded_count`, nullable `loaded_slot`, nullable `box_status`), and ordered `slots` (`slot`, `ams_index`, `status`, `status_label`, `available_for_start`, nullable `material_type`, `color_rgb`, `color_hex`, `remaining_pct`, `weight_g`, `sku`) |
-| `light status` | `device_digest`, `model`, `firmware`, `printer_state`, `light_present`, `light_state` (`"on"`, `"off"`, `"unknown"`), nullable `brightness` (`0..100`), nullable `light_type`, `experimental: true`, `hardware_light_validated` |
-| `light on\|off` | `action`, `wire_action` (`"control"`), `device_digest`, `model`, `firmware`, `printer_state`, `light_present`, `light_state`, nullable `brightness`, nullable `light_type`, `status` (`light_observed_on\|off`, `light_already_on\|off`, `light_acknowledged_unconfirmed`, `light_rejected`, or `light_uncertain_no_retry`), `experimental: true`, `hardware_light_validated`, `before`, `ack`, and `after` when available |
-| `camera status` | `device_digest`, `model`, `firmware`, `printer_state`, `camera_present`, nullable `timelapse_supported`, `stream_url_announced`, nullable `stream_protocol`, nullable `stream_port`, `experimental: true`, `hardware_camera_validated` (never includes stream URLs or tokens) |
+| `doctor` | Inner `version: 1`, safe `target` (including `qualification_tier`), ordered `checks`, `healthy` |
+| `status` | `qualification_tier`, `identity`, sanitized `info`, `fans` (`part_pct`, `aux_pct`), `print_speed` (`mode`, `label`), best-effort `light` (`present`, `state`, `brightness`, `light_type`), best-effort `peripherals` (`camera_present`, `multi_color_box_present`, `usb_disk_present`), additive `storage` (`total_mb`, `used_mb`) and `network` (`wifi_signal_dbm`) (populated live when emitted in `info`, `null` on idle FW `2.0.2.2`/`2.0.2.8`), nullable `print` (including validated `remain_time`, `print_time`, `supplies_usage`), and `last_print` |
+| `slots list` | `device_digest`, `qualification_tier`, `model`, `firmware`, `printer_state`, box summary (`box_id`, `box_kind`: `"onboard"`, `"none"`, or `"external_ace"`, `slot_count`, `loaded_count`, nullable `loaded_slot`, nullable `box_status`), ordered `slots` (`slot`, `ams_index`, `status`, `status_label`, `available_for_start`, nullable `material_type`, `color_rgb`, `color_hex`, `remaining_pct`, `weight_g`, `sku`, plus `box_id` on external ACE), and `boxes` array |
+| `light status` | `device_digest`, `qualification_tier`, `model`, `firmware`, `printer_state`, `light_present`, `light_state` (`"on"`, `"off"`, `"unknown"`), nullable `brightness` (`0..100`), nullable `light_type`, `experimental: true`, `hardware_light_validated` |
+| `light on\|off` | `action`, `wire_action` (`"control"`), `device_digest`, `model`, `firmware`, `printer_state`, `light_present`, `light_state`, nullable `brightness`, nullable `light_type`, `status` (`light_observed_on\|off`, `light_already_on\|off`, `light_acknowledged_unconfirmed`, `light_rejected`, or `light_uncertain_no_retry`), `experimental: true`, `hardware_light_validated`, `before`, `ack`, and `after` when available (blocked with exit 2 on `experimental_readonly`) |
+| `camera status` | `device_digest`, `qualification_tier`, `model`, `firmware`, `printer_state`, `camera_present`, nullable `timelapse_supported`, `stream_url_announced`, nullable `stream_protocol`, nullable `stream_port`, `experimental: true`, `hardware_camera_validated` (never includes stream URLs or tokens) |
 | `camera snapshot` | `output_path`, `format` (`"jpeg"` or `"png"`), `bytes`, `sha256`, `width`, `height`, `capture_mode` (`"direct"` or `"start_capture"`), `start_capture_used`, `stop_capture_sent`, `experimental: true`, `hardware_camera_validated` |
 | `camera pipe` | Raw binary HTTP-FLV bytes on stdout (`--json` rejected with exit 2); stderr-only diagnostics; exits 0 on EOF, limit, or broken pipe, and 130 on interrupt |
 | `files list` | `records` array of filename/size/directory metadata |
@@ -76,8 +76,15 @@ use canonical attempt-keyed storage (`<attempt_id>.attempt` and
 Both formats preserve full review hashes, experimental qualification and uncertain
 outcomes. Upload metadata confirmation does not prove remote byte equality;
 start acknowledgement and observed activity do not prove completion or quality.
+Profiles paired with `printer pair --experimental-model` (`qualification_tier:
+"experimental_readonly"`, known LAN-family models `20024`–`20029`) allow only
+read-only commands (`doctor`, `status`, `slots list`, `light status`,
+`camera status`, direct read-only `camera snapshot`/`pipe`, `files list`/`info`/`preview`,
+`print watch`, and offline `jobs list`/`info`); all mutating commands exit `2`
+before locking or opening network sockets. The CLI sends zero automatic
+telemetry; see [contributing compatibility reports](compatibility.md#contributing-sanitized-compatibility-reports-zero-telemetry).
 
-## Inspect onboard filament slots
+## Inspect filament slots (`slots list`)
 
 ```sh
 kobra-lan slots list
@@ -87,18 +94,36 @@ kobra-lan --json --printer bench slots list
 `slots list` is strictly read-only: it resolves the selected printer via
 `--printer`, `--config`, or the saved default, opens one pinned MQTT session
 without writing local state or modifying device state, verifies a fresh `info`
-report for Kobra X model 20030 / firmware 2.0.2.2 or 2.0.2.8 (succeeding
-whether the printer is idle or actively printing), and queries
-`multiColorBox / getInfo`.
-It reports the onboard four-slot box (`box_id: -1`, `box_kind: "onboard"`,
-`slot_count: 4`, `loaded_count`, nullable `loaded_slot` `1..4` or `null` when
-unloaded, nullable `box_status`) and four `slots` ordered by `ams_index` `0..3`
-(`slot` `1..4`) with raw integer `status`, `status_label` (`loaded`, `empty`,
+report matching the profile's qualification tier (qualified Kobra X or
+`experimental_readonly` known LAN-family model, succeeding whether the printer
+is idle or actively printing), and queries `multiColorBox / getInfo` (plus
+`peripherie` when confirming a single-spool printer with no multicolor box).
+
+It supports all three LAN-family filament topologies:
+
+- **Qualified Kobra X onboard four-slot box (`id == -1`)**: preserves all
+  top-level keys (`box_id: -1`, `box_kind: "onboard"`, `slot_count: 4`,
+  `loaded_count`, nullable `loaded_slot` `1..4` or `null`, nullable
+  `box_status`), four ordered `slots` (`ams_index` `0..3`, `slot` `1..4`),
+  and an additive `boxes` array. `available_for_start` is `true` only for
+  loaded onboard slots with valid material and color.
+- **Single-spool / no multicolor box**: when `multi_color_box` is empty (or
+  absent/rejected while `peripherie.multiColorBox == 0`), reports
+  `box_kind: "none"`, `box_id: null`, `slot_count: 0`, `loaded_count: 0`,
+  `loaded_slot: null`, `box_status: null`, `slots: []`, and `boxes: []`.
+- **External ACE / ACE Pro / ACE 2 (`id >= 0`, single or chained)**: reports
+  `box_kind: "external_ace"`, sorted per-box entries in `boxes` (with
+  sanitized optional `temp_c`, `humidity_pct`, and `dry_status`), and
+  flattened `slots` carrying each slot's `box_id` and `ams_index`. Every
+  external ACE slot reports `available_for_start: false`.
+
+Each slot reports raw integer `status`, `status_label` (`loaded`, `empty`,
 or `other`), `available_for_start`, and nullable `material_type`, `color_rgb`,
 `color_hex`, `remaining_pct` (`0..100`), `weight_g`, and sanitized `sku`. Raw
-unknown telemetry fields, URLs, and credentials are
-excluded. External ACE or multi-box topologies (`id != -1` or box count other
-than 1) and unqualified firmware fail with exit 2 (`validation_failed`).
+unknown telemetry fields, URLs, and credentials are excluded. Malformed box
+schemas, mixed onboard/external topologies, or qualification mismatches fail
+with exit 2 (`validation_failed`). `print plan` and `print start` remain
+strictly limited to the qualified Kobra X onboard four-slot box.
 
 Offline `gcode inspect <file> [--name <remote-name>]` inspects the other side
 of filament planning without configuration, network, or state writes. It

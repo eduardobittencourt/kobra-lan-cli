@@ -5,11 +5,18 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from kobra_lan.cli import main
 from kobra_lan.config import ProtocolError
-from kobra_lan.filaments import inspect_gcode_filaments, list_slots, normalize_color, parse_onboard_box
+from kobra_lan.filaments import (
+    inspect_gcode_filaments,
+    list_slots,
+    normalize_color,
+    parse_filament_boxes,
+    parse_onboard_box,
+)
 from kobra_lan.mqtt import MQTTClosed, MQTTFailure, MQTTIOFailure
 from test_client import config
 
@@ -306,6 +313,125 @@ class ParseOnboardBoxTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ProtocolError):
                 parse_onboard_box(bad)
 
+    def test_parse_filament_boxes_onboard_none_single_and_chained_ace(self):
+        # 1. Qualified Kobra X onboard preserves top-level keys plus additive boxes array.
+        onboard_raw = [{
+            "id": -1,
+            "loaded_slot": 1,
+            "status": 1,
+            "slots": [
+                {"index": 0, "status": 5, "type": "PLA High Speed", "color": [255, 255, 255]},
+                {"index": 1, "status": 0, "type": "", "color": []},
+                {"index": 2, "status": 0, "type": "", "color": []},
+                {"index": 3, "status": 0, "type": "", "color": []},
+            ],
+        }]
+        onboard = parse_filament_boxes(onboard_raw, model_id=20030, tier="qualified")
+        self.assertEqual(onboard["box_id"], -1)
+        self.assertEqual(onboard["box_kind"], "onboard")
+        self.assertEqual(onboard["slot_count"], 4)
+        self.assertEqual(onboard["loaded_count"], 1)
+        self.assertEqual(onboard["loaded_slot"], 2)
+        self.assertTrue(onboard["slots"][0]["available_for_start"])
+        self.assertEqual(len(onboard["boxes"]), 1)
+        self.assertEqual(onboard["boxes"][0]["box_id"], -1)
+        self.assertEqual(onboard["boxes"][0]["slots"], onboard["slots"])
+
+        # 2. Empty list -> single-spool / no multicolor box.
+        none_box = parse_filament_boxes([], model_id=20025, tier="experimental_readonly")
+        self.assertEqual(
+            none_box,
+            {
+                "box_id": None,
+                "box_kind": "none",
+                "slot_count": 0,
+                "loaded_count": 0,
+                "loaded_slot": None,
+                "box_status": None,
+                "slots": [],
+                "boxes": [],
+            },
+        )
+
+        # 3. Single external ACE box (id=0) with sanitized temp/humidity/dry_status and start blocked.
+        ace0 = {
+            "id": 0,
+            "loaded_slot": 0,
+            "status": 1,
+            "temp": 45,
+            "humidity": 28.5,
+            "dry_status": 1,
+            "slots": [
+                {"index": 0, "status": 5, "type": "PLA", "color": [255, 0, 0]},
+                {"index": 1, "status": 5, "type": "PETG", "color": [0, 255, 0]},
+                {"index": 2, "status": 0, "type": "", "color": []},
+                {"index": 3, "status": 0, "type": "", "color": []},
+            ],
+        }
+        single_ace = parse_filament_boxes([ace0], model_id=20025, tier="experimental_readonly")
+        self.assertEqual(single_ace["box_kind"], "external_ace")
+        self.assertEqual(single_ace["box_id"], 0)
+        self.assertEqual(single_ace["slot_count"], 4)
+        self.assertEqual(single_ace["loaded_count"], 2)
+        self.assertEqual(single_ace["loaded_slot"], 1)
+        self.assertEqual(single_ace["box_status"], 1)
+        self.assertEqual(len(single_ace["boxes"]), 1)
+        self.assertEqual(single_ace["boxes"][0]["temp_c"], 45)
+        self.assertEqual(single_ace["boxes"][0]["humidity_pct"], 28.5)
+        self.assertEqual(single_ace["boxes"][0]["dry_status"], 1)
+        self.assertTrue(all(slot["box_id"] == 0 for slot in single_ace["slots"]))
+        self.assertTrue(all(slot["available_for_start"] is False for slot in single_ace["slots"]))
+        # Even on qualified Kobra X, external ACE sets available_for_start=False.
+        kx_ace = parse_filament_boxes([ace0], model_id=20030, tier="qualified")
+        self.assertTrue(all(slot["available_for_start"] is False for slot in kx_ace["slots"]))
+
+        # 4. Two chained external ACE boxes (supplied out of order -> sorted by box_id).
+        ace1 = {
+            "id": 1,
+            "loaded_slot": -1,
+            "status": 0,
+            "temp": 999,       # out of range -> coerced to None
+            "humidity": -5,    # out of range -> coerced to None
+            "dry_status": True,  # bool -> coerced to None
+            "slots": [
+                {"index": 0, "status": 5, "type": "ABS", "color": [0, 0, 255]},
+                {"index": 1, "status": 0, "type": "", "color": []},
+                {"index": 2, "status": 0, "type": "", "color": []},
+                {"index": 3, "status": 0, "type": "", "color": []},
+            ],
+        }
+        chained = parse_filament_boxes([ace1, ace0], model_id=20024, tier="experimental_readonly")
+        self.assertEqual(chained["box_kind"], "external_ace")
+        self.assertIsNone(chained["box_id"])
+        self.assertIsNone(chained["loaded_slot"])
+        self.assertIsNone(chained["box_status"])
+        self.assertEqual(chained["slot_count"], 8)
+        self.assertEqual(chained["loaded_count"], 3)
+        self.assertEqual([b["box_id"] for b in chained["boxes"]], [0, 1])
+        self.assertIsNone(chained["boxes"][1]["temp_c"])
+        self.assertIsNone(chained["boxes"][1]["humidity_pct"])
+        self.assertIsNone(chained["boxes"][1]["dry_status"])
+        self.assertEqual([(s["box_id"], s["slot"]) for s in chained["slots"]],
+                         [(0, 1), (0, 2), (0, 3), (0, 4), (1, 1), (1, 2), (1, 3), (1, 4)])
+        self.assertTrue(all(slot["available_for_start"] is False for slot in chained["slots"]))
+
+        # 5. Hostile / malformed topologies rejected fail-closed.
+        valid_slots = [{"index": i, "status": 0} for i in range(4)]
+        bad_cases = (
+            (None, 20025, "experimental_readonly"),
+            ([{"id": -2, "slots": valid_slots}], 20025, "experimental_readonly"),
+            ([{"id": 0, "slots": valid_slots}, {"id": 0, "slots": valid_slots}], 20025, "experimental_readonly"),
+            ([{"id": -1, "slots": valid_slots}, {"id": 0, "slots": valid_slots}], 20030, "qualified"),
+            ([{"id": -1, "slots": valid_slots}], 20025, "experimental_readonly"),
+            ([{"id": 0, "slots": valid_slots[:3]}], 20025, "experimental_readonly"),
+            ([{"id": True, "slots": valid_slots}], 20025, "experimental_readonly"),
+            ([], 20099, "experimental_readonly"),
+        )
+        for bad_boxes, mid, tier in bad_cases:
+            with self.subTest(bad_boxes=bad_boxes, mid=mid, tier=tier):
+                with self.assertRaises(ProtocolError):
+                    parse_filament_boxes(bad_boxes, model_id=mid, tier=tier)
+
 
 class ListSlotsTests(unittest.TestCase):
     def make_client(self, info, box_data):
@@ -392,6 +518,84 @@ class ListSlotsTests(unittest.TestCase):
                 with self.assertRaises(expected_type):
                     list_slots(config())
 
+    def test_experimental_single_spool_and_external_ace_list_slots(self):
+        exp_cfg = SimpleNamespace(
+            host="192.0.2.25",
+            http_port=18910,
+            printer_id="SyntheticS1",
+            type_id=20025,
+            qualification_tier="experimental_readonly",
+        )
+        s1_info = {"model": "Anycubic Kobra S1", "version": "2.5.3.1", "state": "free"}
+
+        # Case 1: multiColorBox/getInfo rejected, peripherie confirms multiColorBox == 0 -> box_kind: "none".
+        calls = []
+
+        class NoBoxClient:
+            def __init__(self, cfg):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def query(self, kind, action="query", data=None, *, require_fresh=False):
+                calls.append((kind, action))
+                if kind == "info":
+                    return {"code": 200, "data": s1_info}
+                if (kind, action) == ("multiColorBox", "getInfo"):
+                    raise ProtocolError("MQTT query rejected")
+                if kind == "peripherie":
+                    return {"code": 200, "data": {"camera": 1, "multiColorBox": 0}}
+                raise AssertionError(f"Unexpected query {(kind, action)}")
+
+        with patch("kobra_lan.filaments.MQTT", NoBoxClient):
+            result = list_slots(exp_cfg)
+        self.assertEqual(calls, [("info", "query"), ("multiColorBox", "getInfo"), ("peripherie", "query")])
+        self.assertEqual(result["qualification_tier"], "experimental_readonly")
+        self.assertEqual(result["box_kind"], "none")
+        self.assertEqual(result["slots"], [])
+        self.assertEqual(result["boxes"], [])
+
+        # Case 2: multi_color_box empty list + peripherie claims multiColorBox == 1 -> fail closed with ProtocolError.
+        class InconsistentClient(NoBoxClient):
+            def query(self, kind, action="query", data=None, *, require_fresh=False):
+                if kind == "info":
+                    return {"code": 200, "data": s1_info}
+                if (kind, action) == ("multiColorBox", "getInfo"):
+                    return {"code": 200, "data": {"multi_color_box": []}}
+                if kind == "peripherie":
+                    return {"code": 200, "data": {"multiColorBox": 1}}
+                raise AssertionError(f"Unexpected query {(kind, action)}")
+
+        with patch("kobra_lan.filaments.MQTT", InconsistentClient):
+            with self.assertRaises(ProtocolError):
+                list_slots(exp_cfg)
+
+        # Case 3: external ACE box on Kobra S1 succeeds read-only with available_for_start=False.
+        ace_data = {
+            "multi_color_box": [{
+                "id": 0,
+                "loaded_slot": 0,
+                "status": 1,
+                "temp": 42,
+                "humidity": 30,
+                "slots": [
+                    {"index": 0, "status": 5, "type": "PLA", "color": [255, 255, 255]},
+                    {"index": 1, "status": 0, "type": "", "color": []},
+                    {"index": 2, "status": 0, "type": "", "color": []},
+                    {"index": 3, "status": 0, "type": "", "color": []},
+                ],
+            }]
+        }
+        client_cls, ace_calls = self.make_client(s1_info, ace_data)
+        with patch("kobra_lan.filaments.MQTT", client_cls):
+            ace_result = list_slots(exp_cfg)
+        self.assertEqual(ace_calls, [("info", "query", True), ("multiColorBox", "getInfo", False)])
+        self.assertEqual(ace_result["box_kind"], "external_ace")
+        self.assertEqual(ace_result["box_id"], 0)
+        self.assertEqual(ace_result["qualification_tier"], "experimental_readonly")
+        self.assertTrue(all(slot["available_for_start"] is False for slot in ace_result["slots"]))
+
 
 class SlotsCliTests(unittest.TestCase):
     def test_slots_help_and_bare_slots_refusal_need_no_registry(self):
@@ -402,7 +606,11 @@ class SlotsCliTests(unittest.TestCase):
                     main(argv)
             self.assertEqual(exited.exception.code, 0)
             registry.assert_not_called()
-            self.assertIn("onboard", out.getvalue().lower())
+            lowered = out.getvalue().lower()
+            self.assertIn("onboard", lowered)
+            self.assertIn("external ace", lowered)
+            self.assertIn("single-spool", lowered)
+            self.assertIn("print start", lowered)
 
         for mode in ([], ["--json"]):
             out, err = io.StringIO(), io.StringIO()

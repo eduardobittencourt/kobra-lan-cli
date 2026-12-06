@@ -24,6 +24,7 @@ from .qualification import (
     is_start_hardware_validated,
     is_valid_onboard_slot,
     onboard_topology,
+    require_qualified_tier,
 )
 from .upload import ATTEMPT_SUFFIX, describe, atomic_json, device_lock, ensure_directory_bound, reserve_at
 
@@ -160,6 +161,7 @@ def reviewed_attempt(plan, directory_fd, previous, execute):
 
 
 def build_plan(config, client, path, name, slot_map, auto_leveling, vibration, flow):
+    require_qualified_tier(config, "print plan")
     topology = onboard_topology(config.type_id)
     max_slot = topology.slot_count if topology is not None else 0
     if not isinstance(slot_map, dict) or not slot_map or any(
@@ -256,6 +258,7 @@ def build_slot_mappings(slot_map, filaments, raw_paint_colors, slots, raw_slots)
 
 def start(config, path, name, slot_map, auto_leveling, vibration, flow, state_dir,
           execute=False, expected_plan=None, reprint_from=None):
+    require_qualified_tier(config, "print start" if execute else "print plan")
     if reprint_from is not None and not valid_attempt_id(reprint_from):
         raise ProtocolError("Reprint requires a full local attempt ID from print plan")
     device = hashlib.sha256(config.printer_id.encode()).hexdigest()[:16]

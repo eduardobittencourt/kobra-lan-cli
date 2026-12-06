@@ -253,11 +253,23 @@ def build_parser():
         metavar="IPv4",
         help="Optional local IPv4 address to bind the multicast search socket",
     )
-    p = printer.add_parser("pair", help="Pair an already LAN-enabled printer; never controls or uploads")
+    p = printer.add_parser(
+        "pair",
+        help="Pair an already LAN-enabled printer; never controls or uploads",
+        description="Provision and verify a LAN-enabled printer with explicit TLS fingerprint consent. "
+                    "Default pairing qualifies only Kobra X (20030). Pass --experimental-model for opt-in "
+                    "read-only pairing on known Anycubic LAN-family models (20024-20029); mutating commands "
+                    "remain blocked on experimental_readonly profiles.",
+    )
     p.add_argument("--host", required=True, help="Bare printer IPv4 address")
     p.add_argument("--trust-sha256", help="Expected server certificate SHA-256; required without a terminal")
     p.add_argument("--name", required=True, help="New managed profile name")
     p.add_argument("--default", action="store_true", help="Select the new named profile explicitly")
+    p.add_argument(
+        "--experimental-model",
+        action="store_true",
+        help="Opt-in experimental read-only pairing for known Anycubic LAN-family models (20024-20029); blocks mutating commands",
+    )
     printer.add_parser("list", help="List saved local profiles; no network")
     p = printer.add_parser("info", help="Inspect saved metadata; no network")
     p.add_argument("profile_name", nargs="?")
@@ -268,13 +280,16 @@ def build_parser():
     p.add_argument("--yes", action="store_true", help="Confirm local deletion without a terminal")
     sub.add_parser("doctor", help="Bounded read-only connection diagnosis; never repairs or provisions")
     sub.add_parser("status", help="Read identity, firmware, temperature and current print")
-    p = sub.add_parser("slots", help="Inspect onboard four-slot filament inventory; read-only",
-                       description="Read-only inspection of the qualified Kobra X onboard four-slot filament box. "
-                                   "Does not modify slots, credentials, or local state; external ACE units remain unqualified.")
+    p = sub.add_parser("slots", help="Inspect onboard, single-spool, or external ACE filament inventory; read-only",
+                       description="Read-only inspection of filament slots across Kobra X onboard four-slot boxes, "
+                                   "single-spool printers (no multicolor box), and single or chained external ACE units. "
+                                   "Does not modify slots, credentials, or local state; print plan and print start remain "
+                                   "limited to qualified Kobra X onboard slots.")
     slots = p.add_subparsers(dest="slots_command", required=True)
-    slots.add_parser("list", help=f"List onboard filament slots (1..{slot_count}); read-only",
-                     description=f"Read-only onboard four-slot inventory on {QUALIFICATION_SUMMARY} "
-                                 "(idle or printing). Reports slot numbering, status, material, color, and start availability.")
+    slots.add_parser("list", help=f"List filament slots (onboard 1..{slot_count}, single-spool, or external ACE); read-only",
+                     description=f"Read-only filament inventory on {QUALIFICATION_SUMMARY} or experimental_readonly "
+                                 "LAN-family profiles (idle or printing). Supports onboard, single-spool (no box), and "
+                                 "external ACE units; print plan and print start remain limited to qualified onboard Kobra X slots.")
     p = sub.add_parser(
         "light",
         help="Inspect or toggle the chamber LED (status, on, off)",
@@ -588,7 +603,12 @@ def main(argv=None):
             else:
                 if explicit:
                     raise ProtocolError("Pairing rejects --printer and --config; supply --name for a new profile")
-                result = registry.pair(args.name, args.host, args.trust_sha256, args.default)
+                if args.experimental_model:
+                    result = registry.pair(
+                        args.name, args.host, args.trust_sha256, args.default, experimental_model=True
+                    )
+                else:
+                    result = registry.pair(args.name, args.host, args.trust_sha256, args.default)
         elif args.command == "gcode":
             data, result = describe(args.file, args.name)
             result = {**result, **inspect_gcode_filaments(data), "dry_run": True}

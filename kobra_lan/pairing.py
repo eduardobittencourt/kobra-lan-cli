@@ -16,13 +16,23 @@ from .config import Config, ProtocolError
 from .mqtt import MQTT
 from .printer import payload_data
 from .profiles import open_directory
-from .qualification import QUALIFICATION_SUMMARY, info_compatibility_issue
+from .qualification import (
+    KOBRA_X,
+    QUALIFICATION_SUMMARY,
+    QUALIFICATION_TIER_EXPERIMENTAL_READONLY,
+    QUALIFICATION_TIER_QUALIFIED,
+    info_compatibility_issue,
+    printer_profile_for_tier,
+    qualification_for_model_id,
+)
 
 CANDIDATE_FILE = "candidate.json"
 
 
-def provision(host):
+def provision(host, *, experimental=False):
     from .provisioning import provision as bootstrap
+    if experimental:
+        return bootstrap(host, experimental=True)
     return bootstrap(host)
 
 
@@ -49,15 +59,21 @@ def observe_fingerprint(config):
 
 
 def verify_status(config):
-    """Require pinned MQTT authentication and a fresh qualified read-only report."""
+    """Require pinned MQTT authentication and a fresh compatible read-only report."""
     try:
         with MQTT(config) as client:
             info = payload_data(client.query("info"))
     except ProtocolError:
         raise ProtocolError("Authentication/status: pinned connection or fresh info query failed") from None
-    if info_compatibility_issue(config.type_id, config.printer_id, info) is not None:
-        if info_compatibility_issue(config.type_id, config.printer_id, {**info, "state": "free"}) is None:
+    tier = getattr(config, "qualification_tier", QUALIFICATION_TIER_QUALIFIED)
+    if info_compatibility_issue(config.type_id, config.printer_id, info, tier=tier) is not None:
+        if info_compatibility_issue(config.type_id, config.printer_id, {**info, "state": "free"}, tier=tier) is None:
             raise ProtocolError("Status qualification: missing or invalid printer state")
+        if tier == QUALIFICATION_TIER_EXPERIMENTAL_READONLY:
+            raise ProtocolError(
+                "Status qualification: fresh info report did not match the experimental LAN-family model "
+                "or reported an invalid firmware version"
+            )
         raise ProtocolError(
             f"Status qualification: only matching {QUALIFICATION_SUMMARY} is qualified"
         )
@@ -90,6 +106,12 @@ def accept_trust(config, observed, expected=None, stdin=None, stderr=None):
         raise ProtocolError("Trust: noninteractive pairing requires --trust-sha256")
     print(f"Host {terminal_text(config.host)}, model {config.type_id}, device {terminal_text(config.printer_id)}", file=stderr)
     print(f"Server SHA-256: {observed}", file=stderr)
+    if getattr(config, "qualification_tier", QUALIFICATION_TIER_QUALIFIED) == QUALIFICATION_TIER_EXPERIMENTAL_READONLY:
+        print(
+            "NOTICE: Pairing in experimental_readonly tier. This model is not hardware-qualified; "
+            "only read-only commands are permitted and all mutating commands will be blocked.",
+            file=stderr,
+        )
     print("HTTP provisioning does not authenticate the printer. Accepting trusts this first connection.", file=stderr)
     print("Trust this fingerprint? [y/N] ", end="", file=stderr, flush=True)
     try:
@@ -160,7 +182,7 @@ class PrivateStage:
             stream.flush()
             os.fsync(stream.fileno())
 
-    def prepare(self, bundle, host):
+    def prepare(self, bundle, host, *, qualification_tier=QUALIFICATION_TIER_QUALIFIED):
         """Stage validated client PEMs and construct an unpublished private config."""
         name = '.pair-' + uuid.uuid4().hex
         os.mkdir(name, 0o700, dir_fd=self.parent_fd)
@@ -173,7 +195,8 @@ class PrivateStage:
         self.write_secret('client.key', bundle.private_key.encode())
         root = self.path.parent / self.stage_name
         return Config(host, bundle.model_id, bundle.device_id, bundle.username, bundle.password,
-                      str(root / 'client.crt'), str(root / 'client.key'), '0' * 64)
+                      str(root / 'client.crt'), str(root / 'client.key'), '0' * 64,
+                      qualification_tier=qualification_tier)
 
     def _candidate_is_published(self):
         """Compare candidate/destination inodes, retaining secrets if uncertain."""
@@ -215,17 +238,29 @@ class PairingLocalError(OSError):
     """Only messages constructed here may be presented by the pairing CLI."""
 
 
-def pair(destination, host, expected=None):
+def pair(destination, host, expected=None, *, experimental_model=False):
     """Provision, establish trust and verify status before publishing private access."""
     validate_host(host)
     validate_pin(expected)
+    tier = QUALIFICATION_TIER_EXPERIMENTAL_READONLY if experimental_model else QUALIFICATION_TIER_QUALIFIED
     failure_stage = "Persistence"
     try:
         with PrivateStage(destination) as stage:
             failure_stage = "Provisioning"
-            bundle = provision(host)
+            bundle = provision(host, experimental=True) if experimental_model else provision(host)
+            if experimental_model and qualification_for_model_id(bundle.model_id) is not None:
+                raise ProtocolError(
+                    f"Response validation: {KOBRA_X.short_name} model {KOBRA_X.model_id} is qualified; "
+                    "pair normally without --experimental-model"
+                )
+            if printer_profile_for_tier(bundle.model_id, tier) is None:
+                if experimental_model:
+                    raise ProtocolError(
+                        "Response validation: --experimental-model supports only known Anycubic LAN-family models (20024-20029)"
+                    )
+                raise ProtocolError(f"Response validation: only model {KOBRA_X.model_id} is qualified")
             failure_stage = "Persistence"
-            candidate = stage.prepare(bundle, host)
+            candidate = stage.prepare(bundle, host, qualification_tier=tier)
             failure_stage = "Trust observation"
             observed = observe_fingerprint(candidate)
             accept_trust(candidate, observed, expected)
@@ -235,6 +270,7 @@ def pair(destination, host, expected=None):
             failure_stage = "Persistence"
             stage.publish(candidate)
             return {"config_path": str(stage.path), "model_id": candidate.type_id,
+                    "qualification_tier": candidate.qualification_tier,
                     "firmware": status["firmware"], "state": status["state"], "tls_sha256": observed}
     except OSError:
         if failure_stage == "Persistence":

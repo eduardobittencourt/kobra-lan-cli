@@ -21,7 +21,11 @@ from cryptography.hazmat.primitives import padding, serialization
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from .config import ProtocolError
-from .qualification import KOBRA_X, normalize_qualified_model_id
+from .qualification import (
+    KOBRA_X,
+    normalize_experimental_model_id,
+    normalize_qualified_model_id,
+)
 
 MAX_RESPONSE = 1024 * 1024
 
@@ -124,11 +128,28 @@ class Bundle:
     private_key: str = field(repr=False)
 
 
-def model_id(data):
-    """Normalize the two firmware field spellings while rejecting unqualified models."""
+def model_id(data, *, experimental=False):
+    """Normalize the two firmware field spellings while enforcing qualification tier."""
     values = [data[k] for k in ("modelId", "modeId") if k in data]
+    if experimental:
+        if normalize_qualified_model_id(values) is not None:
+            raise ProtocolError(
+                f"Response validation: {KOBRA_X.short_name} model {KOBRA_X.model_id} is qualified; "
+                "pair normally without --experimental-model"
+            )
+        normalized = normalize_experimental_model_id(values)
+        if normalized is None:
+            raise ProtocolError(
+                "Response validation: --experimental-model supports only known Anycubic LAN-family models (20024-20029)"
+            )
+        return normalized
     normalized = normalize_qualified_model_id(values)
     if normalized is None:
+        if normalize_experimental_model_id(values) is not None:
+            raise ProtocolError(
+                f"Response validation: only model {KOBRA_X.model_id} is qualified; "
+                "pass --experimental-model for experimental read-only pairing on known LAN-family models (20024-20029)"
+            )
         raise ProtocolError(f"Response validation: only model {KOBRA_X.model_id} is qualified")
     return normalized
 
@@ -158,14 +179,14 @@ def decrypt_object(token, data):
         raise ProtocolError("Response validation: invalid encrypted credential object") from None
 
 
-def decode_bundle(token, data):
+def decode_bundle(token, data, *, experimental=False):
     """Validate decrypted identity, credentials and matching certificate/key material."""
     try:
         result = decrypt_object(token, data)
         device_id = required(result, "deviceId")
         if not device_id.isalnum():
             raise ValueError
-        model = model_id(result)
+        model = model_id(result, experimental=experimental)
         username, password = required(result, "username"), required(result, "password")
         certificate, private_key = required(result, "devicecrt"), required(result, "devicepk")
         cert = x509.load_pem_x509_certificate(certificate.encode())
@@ -183,7 +204,7 @@ def decode_bundle(token, data):
         raise ProtocolError("Response validation: invalid encrypted credentials or certificate/key") from None
 
 
-def provision(host):
+def provision(host, *, experimental=False):
     """Obtain a validated in-memory credential bundle without persisting secrets."""
     token, data = exchange(host)
-    return decode_bundle(token, data)
+    return decode_bundle(token, data, experimental=experimental)

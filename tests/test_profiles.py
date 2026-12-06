@@ -518,3 +518,86 @@ class CLITests(StorageTests):
                 self.assertEqual(source['name'],'bancada')
                 with self.assertRaisesRegex(ProfileLocalError,'busy'):
                     with self.registry.lock(timeout=0): pass
+
+    def test_experimental_readonly_profile_persistence_and_legacy_compatibility(self):
+        # 1. Legacy Kobra X profile omitting qualification_tier in both config.json and profiles.json.
+        self.add_profile('legacy')
+        legacy_cfg_path = self.registry.path('legacy')
+        legacy_cfg = json.loads(legacy_cfg_path.read_text())
+        legacy_cfg.pop('qualification_tier', None)
+        legacy_cfg_path.write_text(json.dumps(legacy_cfg))
+        legacy_cfg_path.chmod(0o600)
+        index_path = self.root / 'profiles.json'
+        index = json.loads(index_path.read_text())
+        index['profiles']['legacy'].pop('qualification_tier', None)
+        index_path.write_text(json.dumps(index))
+        index_path.chmod(0o600)
+
+        code, info_legacy = self.invoke('printer', 'info', 'legacy')
+        self.assertEqual(code, 0, info_legacy)
+        self.assertEqual(info_legacy['result']['qualification_tier'], 'qualified')
+
+        # 2. Pair an experimental_readonly Kobra S1 via CLI --experimental-model and inspect offline.
+        def fake_pair(destination, host, expected=None, *, experimental_model=False):
+            self.assertTrue(experimental_model)
+            path = Path(destination)
+            stage = path.parent / ('.pair-' + 'b' * 32)
+            stage.mkdir(mode=0o700, exist_ok=True)
+            for fname in ('client.crt', 'client.key'):
+                (stage / fname).write_text('synthetic-' + fname)
+                (stage / fname).chmod(0o600)
+            cfg = Config(
+                host, 20025, 'SyntheticS1', 'user', 'pass',
+                str(stage / 'client.crt'), str(stage / 'client.key'), 'b' * 64,
+                qualification_tier='experimental_readonly',
+            )
+            path.write_text(json.dumps(asdict(cfg)))
+            path.chmod(0o600)
+            return {
+                'config_path': str(path),
+                'model_id': 20025,
+                'qualification_tier': 'experimental_readonly',
+                'firmware': '2.5.3.1',
+                'state': 'free',
+                'tls_sha256': 'b' * 64,
+            }
+
+        with patch('kobra_lan.pairing.pair', side_effect=fake_pair):
+            code, paired = self.invoke(
+                'printer', 'pair', '--name', 'kobra-s1', '--host', '192.0.2.25',
+                '--trust-sha256', 'b' * 64, '--experimental-model', '--default',
+            )
+        self.assertEqual(code, 0, paired)
+        self.assertEqual(paired['result']['qualification_tier'], 'experimental_readonly')
+        self.assertTrue(paired['result']['default'])
+
+        saved_index = json.loads(index_path.read_text())
+        self.assertEqual(
+            saved_index['profiles']['kobra-s1']['qualification_tier'],
+            'experimental_readonly',
+        )
+
+        # Offline printer list, printer info, and printer use expose qualification_tier cleanly.
+        code, listed = self.invoke('printer', 'list')
+        self.assertEqual(code, 0, listed)
+        by_name = {entry['name']: entry for entry in listed['result']['profiles']}
+        self.assertEqual(by_name['legacy']['qualification_tier'], 'qualified')
+        self.assertEqual(by_name['kobra-s1']['qualification_tier'], 'experimental_readonly')
+
+        code, info_s1 = self.invoke('printer', 'info')
+        self.assertEqual(code, 0, info_s1)
+        self.assertEqual(info_s1['result']['name'], 'kobra-s1')
+        self.assertEqual(info_s1['result']['qualification_tier'], 'experimental_readonly')
+        self.assertEqual(info_s1['result']['last_observed_firmware'], '2.5.3.1')
+
+        code, used = self.invoke('printer', 'use', 'legacy')
+        self.assertEqual(code, 0, used)
+        code, used_s1 = self.invoke('printer', 'use', 'kobra-s1')
+        self.assertEqual(code, 0, used_s1)
+
+        # Mismatched qualification_tier between profiles.json and config.json is rejected on load.
+        saved_index['profiles']['kobra-s1']['qualification_tier'] = 'qualified'
+        saved_index['profiles']['kobra-s1']['firmware'] = '2.0.2.2'
+        index_path.write_text(json.dumps(saved_index))
+        index_path.chmod(0o600)
+        self.assertRaises(ProtocolError, self.registry.load, 'kobra-s1')

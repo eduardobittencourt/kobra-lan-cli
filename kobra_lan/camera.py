@@ -20,7 +20,12 @@ from .config import ProtocolError
 from .mqtt import MQTT, MQTTClosed
 from .printer import payload_data
 from .profiles import DIRECTORY_FLAGS, open_directory
-from .qualification import info_compatibility_issue, is_camera_hardware_validated
+from .qualification import (
+    QUALIFICATION_TIER_EXPERIMENTAL_READONLY,
+    QUALIFICATION_TIER_QUALIFIED,
+    info_compatibility_issue,
+    is_camera_hardware_validated,
+)
 
 CAMERA_STREAM_PORT = 18088
 CAMERA_STREAM_PROTOCOL = "http-flv"
@@ -242,8 +247,13 @@ def _parse_timelapse_supported(info):
 
 
 def _query_qualified_camera_state(client, config):
+    tier = getattr(config, "qualification_tier", QUALIFICATION_TIER_QUALIFIED)
     info = payload_data(client.query("info", require_fresh=True))
-    if info_compatibility_issue(config.type_id, config.printer_id, info) is not None:
+    if info_compatibility_issue(config.type_id, config.printer_id, info, tier=tier) is not None:
+        if tier == QUALIFICATION_TIER_EXPERIMENTAL_READONLY:
+            raise ProtocolError(
+                "Fresh status could not establish experimental_readonly LAN-family model compatibility"
+            )
         raise ProtocolError("Fresh status could not establish qualified Kobra X identity and firmware")
     peripherie = payload_data(client.query("peripherie", "query", require_fresh=True))
     camera_present = _parse_camera_present(peripherie)
@@ -252,6 +262,7 @@ def _query_qualified_camera_state(client, config):
 
 def camera_status(config):
     """Read-only camera inspection over one pinned MQTT session; never touches port 18088."""
+    tier = getattr(config, "qualification_tier", QUALIFICATION_TIER_QUALIFIED)
     try:
         with MQTT(config) as client:
             info, camera_present = _query_qualified_camera_state(client, config)
@@ -261,6 +272,7 @@ def camera_status(config):
     stream_announced = stream_path is not None
     return {
         "device_digest": hashlib.sha256(config.printer_id.encode()).hexdigest(),
+        "qualification_tier": tier,
         "model": info["model"],
         "firmware": info["version"],
         "printer_state": info["state"],
@@ -344,6 +356,9 @@ def _acquire_camera_stream(config, *, allow_start_capture=True, deadline=None):
     If fallback startCapture was sent and a subsequent step fails, sends best-effort
     stopCapture before re-raising.
     """
+    tier = getattr(config, "qualification_tier", QUALIFICATION_TIER_QUALIFIED)
+    experimental_readonly = tier == QUALIFICATION_TIER_EXPERIMENTAL_READONLY
+    effective_allow_start_capture = allow_start_capture and not experimental_readonly
     start_capture_used = False
     try:
         mqtt_deadline = deadline
@@ -353,6 +368,10 @@ def _acquire_camera_stream(config, *, allow_start_capture=True, deadline=None):
                 raise ProtocolError("Printer reports no camera attached")
             urls = info.get("urls")
             raw_url = urls.get("rtspUrl") if isinstance(urls, dict) else None
+            if experimental_readonly and (raw_url is None or raw_url == ""):
+                raise CameraOperationError(
+                    "Camera stream URL not announced; capture fallback is disabled on experimental_readonly profiles"
+                )
             stream_path = validate_stream_url(config.host, raw_url)
             firmware = info["version"]
 
@@ -362,7 +381,11 @@ def _acquire_camera_stream(config, *, allow_start_capture=True, deadline=None):
             if conn is not None:
                 return conn, response, first_chunk, firmware, "direct", False
 
-            if not allow_start_capture:
+            if not effective_allow_start_capture:
+                if experimental_readonly:
+                    raise CameraOperationError(
+                        "Camera stream unavailable over direct read; capture fallback is disabled on experimental_readonly profiles"
+                    )
                 raise CameraOperationError(
                     "Camera stream unavailable over direct read and --no-start-capture was specified"
                 )

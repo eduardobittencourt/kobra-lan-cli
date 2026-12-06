@@ -21,7 +21,11 @@ from .printer import (
     sanitize_temp,
 )
 from .profiles import open_directory
-from .qualification import info_compatibility_issue
+from .qualification import (
+    QUALIFICATION_TIER_EXPERIMENTAL_READONLY,
+    QUALIFICATION_TIER_QUALIFIED,
+    info_compatibility_issue,
+)
 from .upload import atomic_json_at
 
 DEFAULT_TIMEOUT = 86400
@@ -161,6 +165,7 @@ class WatchProgress:
         self.last = None
         self.observed_at = None
         self.device_digest = None
+        self.qualification_tier = None
         self.observation_id = None
         self.initial_filename = None
         self.initial_task_id = None
@@ -176,6 +181,7 @@ class WatchProgress:
 
     def bind_device(self, config):
         self.device_digest = hashlib.sha256(config.printer_id.encode()).hexdigest()
+        self.qualification_tier = getattr(config, "qualification_tier", QUALIFICATION_TIER_QUALIFIED)
 
     def _telemetry_summary(self):
         if self.last_telemetry is None and self.last_diagnostics is None:
@@ -199,6 +205,8 @@ class WatchProgress:
 
     def result(self, outcome, reason):
         out = {"outcome": outcome, "reason": reason, **(self.last or {})}
+        if self.qualification_tier == QUALIFICATION_TIER_EXPERIMENTAL_READONLY:
+            out["qualification_tier"] = self.qualification_tier
         if self.last is not None:
             telemetry = self._telemetry_summary()
             if telemetry is not None:
@@ -562,7 +570,12 @@ def _poll_qualified_info(client, cfg, last_timestamp, on_message):
         query_kwargs["on_message"] = on_message
     report = client.query("info", **query_kwargs)
     info = payload_data(report)
-    if info_compatibility_issue(cfg.type_id, cfg.printer_id, info):
+    tier = getattr(cfg, "qualification_tier", QUALIFICATION_TIER_QUALIFIED)
+    if info_compatibility_issue(cfg.type_id, cfg.printer_id, info, tier=tier):
+        if tier == QUALIFICATION_TIER_EXPERIMENTAL_READONLY:
+            raise ProtocolError(
+                "Fresh status could not establish experimental_readonly LAN-family model compatibility"
+            )
         raise ProtocolError("Fresh status could not establish qualified Kobra X identity and firmware")
     stamp = report.get("timestamp") if isinstance(report, dict) else None
     next_timestamp = stamp if type(stamp) in (int, float) else last_timestamp
