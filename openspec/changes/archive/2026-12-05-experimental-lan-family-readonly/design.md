@@ -73,4 +73,4 @@ See `proposal.md` for motivation and scope. Currently:
 
 - **Backwards compatibility**: Existing Kobra X `config.json` and `profiles.json` files without `qualification_tier` automatically load as `"qualified"`. No user migration or re-pairing is needed.
 - **Packaging**: No new Python modules or third-party dependencies are added, so `pyproject.toml`, `debian/`, and packaging allowlists remain synchronized.
-- **Rollback**: Reverting this change cleanly restores qualified-only pairing; any previously saved `experimental_readonly` profile would simply be rejected cleanly at config load time without touching Kobra X profiles or state markers.
+- **Rollback**: Reverting this change restores qualified-only pairing, but not registry compatibility. After this version registers any profile (including Kobra X), the previous reader rejects the entire registry because of the new `qualification_tier` entry key, so all named profiles fail to load. Review the state-format compatibility process in `docs/releases.md` before rolling back.

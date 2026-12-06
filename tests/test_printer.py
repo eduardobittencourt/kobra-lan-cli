@@ -387,6 +387,22 @@ class PrinterTelemetryTests(unittest.TestCase):
             fallback = snapshot(exp_cfg)
         self.assertEqual(fallback["light"], {"present": True, "state": "off", "brightness": 0, "light_type": 2})
 
+        # Contradicting model, modelId, or deviceId on experimental_readonly profile raises ProtocolError before optional telemetry.
+        for bad_override in (
+            {"model": "Anycubic Kobra 3"},
+            {"modelId": 20024},
+            {"deviceId": "OtherDevice"},
+        ):
+            with self.subTest(bad_override=bad_override):
+                self.client.reset_mock()
+                self.client.query.side_effect = [{"code": 200, "data": {**s1_info, **bad_override}}]
+                with patch("kobra_lan.printer.MQTT", return_value=self.session), \
+                        patch("kobra_lan.printer.public_info") as pub_info:
+                    with self.assertRaises(ProtocolError):
+                        snapshot(exp_cfg)
+                pub_info.assert_not_called()
+                self.assertEqual(self.client.query.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

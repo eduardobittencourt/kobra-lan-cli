@@ -390,8 +390,8 @@ class ParseOnboardBoxTests(unittest.TestCase):
             "id": 1,
             "loaded_slot": -1,
             "status": 0,
-            "temp": 999,       # out of range -> coerced to None
-            "humidity": -5,    # out of range -> coerced to None
+            "temp": 10**400,         # oversized int -> must not raise OverflowError, coerced to None
+            "humidity": float("nan"),  # NaN -> coerced to None
             "dry_status": True,  # bool -> coerced to None
             "slots": [
                 {"index": 0, "status": 5, "type": "ABS", "color": [0, 0, 255]},

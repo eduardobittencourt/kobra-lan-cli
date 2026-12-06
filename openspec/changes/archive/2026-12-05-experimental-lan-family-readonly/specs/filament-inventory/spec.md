@@ -46,8 +46,12 @@ For the qualified Kobra X onboard box, `slots list` SHALL preserve the existing 
 `slots list` SHALL also report single-spool printers without a multicolor box (`box_kind: "none"`, empty `slots` and `boxes`) and external ACE units (`id >= 0`, one or more 4-slot boxes, `box_kind: "external_ace"`). External ACE slots and `experimental_readonly` slots SHALL always set `available_for_start: false`, and `print plan` / `print start` SHALL remain restricted to the qualified Kobra X onboard four-slot box.
 
 #### Scenario: Single-spool printer reports no multicolor box cleanly
-- **WHEN** `slots list` runs against a printer whose `multiColorBox / getInfo` returns an empty `multi_color_box` list (or whose `peripherie` confirms `multiColorBox: 0` when `multiColorBox / getInfo` reports no boxes)
+- **WHEN** `slots list` runs against a printer whose `multiColorBox / getInfo` returns an empty `multi_color_box` list without a conflicting `peripherie` flag (or whose `peripherie` confirms `multiColorBox: 0` when `multiColorBox / getInfo` is rejected or omits `multi_color_box`)
 - **THEN** `slots list` exits 0 with `box_kind: "none"`, `box_id: null`, `slot_count: 0`, `loaded_count: 0`, `loaded_slot: null`, `box_status: null`, `slots: []`, and `boxes: []` without failing validation or fabricating slots
+
+#### Scenario: Empty box list contradicting peripherie fails validation
+- **WHEN** `slots list` receives an empty `multi_color_box` list from `multiColorBox / getInfo` while `peripherie` reports `multiColorBox: 1`
+- **THEN** `slots list` fails with exit 2 (`validation_failed`) without fabricating a no-box inventory
 
 #### Scenario: Single external ACE box reported cleanly with start unavailable
 - **WHEN** `slots list` runs against a Kobra S1 (`experimental_readonly`) or Kobra X reporting one external ACE box (`id: 0`, four unique slot indices `0..3`, with optional sanitized `temp` and `humidity` scalars)

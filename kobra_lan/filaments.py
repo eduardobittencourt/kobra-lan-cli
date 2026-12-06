@@ -215,7 +215,7 @@ def _parse_onboard_slot(ams_index, raw):
 def _sanitize_bounded_number(value, low, high):
     if type(value) is bool or not isinstance(value, (int, float)):
         return None
-    if not math.isfinite(value) or value < low or value > high:
+    if value < low or value > high or not math.isfinite(value):
         return None
     return value
 

@@ -9,6 +9,7 @@ from .qualification import (
     QUALIFICATION_TIER_EXPERIMENTAL_READONLY,
     QUALIFICATION_TIER_QUALIFIED,
     chamber_light_type_for_model_id,
+    info_compatibility_issue,
 )
 
 PRINT_SPEED_LABELS = {
@@ -256,6 +257,13 @@ def snapshot(config):
     tier = getattr(config, "qualification_tier", QUALIFICATION_TIER_QUALIFIED)
     with MQTT(config) as client:
         info = payload_data(client.query("info"))
+        if (
+            tier == QUALIFICATION_TIER_EXPERIMENTAL_READONLY
+            and info_compatibility_issue(config.type_id, config.printer_id, info, tier=tier) is not None
+        ):
+            raise ProtocolError(
+                "Fresh status could not establish experimental_readonly LAN-family model compatibility"
+            )
         # Idle firmware ACKs print/query without a report; info is authoritative.
         light, peripherals = _query_optional_telemetry(client, config)
         project = info.get("project")
