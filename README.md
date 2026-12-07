@@ -10,18 +10,20 @@ See the [compatibility matrix](docs/compatibility.md) for supported models (incl
 
 ## Experimental packages
 
-Versioned Debian packages are distributed through [GitHub Releases](https://github.com/eduardobittencourt/kobra-lan-cli/releases). Select a published version with both its `.deb` and `SHA256SUMS` attached; CI artifacts and merged source alone do not establish package availability. Debian 13 and Ubuntu 24.04 on amd64 are the acceptance targets. There is no hosted apt repository or automatic update channel.
+Versioned Debian `.deb` packages and standalone `--onefile` binary archives are distributed through [GitHub Releases](https://github.com/eduardobittencourt/kobra-lan-cli/releases). Select a published version with the target asset and `SHA256SUMS` attached (standalone binary archives are attached starting with tagged releases after `0.7.0`); CI artifacts and merged source alone do not establish package availability. Debian 13 and Ubuntu 24.04 on amd64 are the `.deb` acceptance targets, and Linux (`amd64`, `arm64`), macOS (`arm64`, `x86_64`), and Windows (`amd64`) are the standalone binary offline-CI acceptance targets. There is no hosted apt repository or automatic update channel.
 
-Download both assets from the same release into an empty directory, then verify and install. The example uses 0.7.0; replace the `.deb` filename with the asset from your selected release:
+To install the Debian package, download the `.deb` and `SHA256SUMS` from the same release into an empty directory, then verify and install. Replace the `.deb` filename with the asset from your selected release:
 
 ```sh
-sha256sum --check SHA256SUMS
+sha256sum --ignore-missing --check SHA256SUMS
 sudo apt install ./kobra-lan-cli_0.7.0-1_all.deb
 /usr/bin/kobra-lan --version
 /usr/bin/kobra-lan --help
 ```
 
-The package installs `/usr/bin/kobra-lan`. If a checkout launcher already exists in your PATH, inspect `type -a kobra-lan` and follow the [deliberate switching instructions](docs/releases.md#download-install-and-deliberately-switch-commands). Installation preserves private configuration and operational state and does not contact a printer. macOS (`arm64`, Python `>=3.11`) and Windows (`amd64`, Python `>=3.11`, offline-validated in CI; live Windows printer runs remain untested) are supported via source checkout or local wheel/venv installation — see [macOS installation](docs/releases.md#macos-arm64-source-and-wheel-installation) and [Windows installation](docs/releases.md#windows-amd64-source-and-wheel-installation). Standalone release binaries (planned for Linux `amd64`/`arm64`, macOS `arm64`/`x86_64`, and Windows `amd64`), PyPI, `mise`, Homebrew, and `winget` distribution are not yet published and remain future work.
+To use a standalone binary without installing Python, download the archive for your platform (`kobra-lan-cli_<VERSION>_linux_amd64.tar.gz`, `linux_arm64.tar.gz`, `macos_arm64.tar.gz`, `macos_x86_64.tar.gz`, or `windows_amd64.zip`) together with `SHA256SUMS`, verify the checksum, and extract — see [standalone release binaries](docs/releases.md#standalone-release-binaries-linux-macos-windows) for Linux, macOS, and Windows steps, including expected macOS Gatekeeper (`xattr -d com.apple.quarantine`) and Windows SmartScreen notices for unsigned executables. Optional `ffmpeg` on `PATH` is required only for `camera snapshot`.
+
+The `.deb` package installs `/usr/bin/kobra-lan`. If a checkout launcher already exists in your PATH, inspect `type -a kobra-lan` and follow the [deliberate switching instructions](docs/releases.md#download-install-and-deliberately-switch-commands). Installation preserves private configuration and operational state and does not contact a printer. macOS (`arm64`, Python `>=3.11`) and Windows (`amd64`, Python `>=3.11`, offline-validated in CI; live Windows printer runs remain untested) are also supported via source checkout or local wheel/venv installation — see [macOS installation](docs/releases.md#macos-arm64-source-and-wheel-installation) and [Windows installation](docs/releases.md#windows-amd64-source-and-wheel-installation). PyPI, `mise`, Homebrew, `winget`, and hosted `apt` distribution channels are not yet published and remain future work.
 
 ## Running the client
 

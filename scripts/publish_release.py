@@ -14,8 +14,10 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 try:
+    from .binary_targets import BINARY_TARGETS, expected_proof
     from .release_version import ROOT, source_version, validate
 except ImportError:
+    from binary_targets import BINARY_TARGETS, expected_proof
     from release_version import ROOT, source_version, validate
 
 
@@ -65,24 +67,44 @@ def release_notes(changelog, version, tag, commit):
     match = re.search(rf"^## {re.escape(version)}\s*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
     if not match or not match[1].strip():
         raise ValueError(f"Missing CHANGELOG.md notes for {version}")
-    return (match[1].strip() + f"\n\nSource: `{tag}` at `{commit}`.\n"
-            "Package acceptance: Debian 13 and Ubuntu 24.04, amd64.\n"
-            "Experimental printer support remains limited to the README qualification.\n"
-            "Downloadable .deb only; no hosted apt feed.\n")
+    targets = ", ".join(target.name for target in BINARY_TARGETS)
+    return (
+        match[1].strip()
+        + f"\n\nSource: `{tag}` at `{commit}`.\n"
+        "Package acceptance: Debian 13 and Ubuntu 24.04, amd64.\n"
+        f"Standalone binary acceptance: {targets} (offline CI checks).\n"
+        "Standalone binaries are unsigned (no Apple notarization or Windows code-signing certificate); "
+        "verify `SHA256SUMS` before running and expect macOS Gatekeeper / Windows SmartScreen prompts.\n"
+        "Experimental printer support remains limited to the README qualification.\n"
+        "Downloadable `.deb` and standalone archives only; no hosted apt feed, PyPI, Homebrew, or winget channels yet.\n"
+    )
 
 
 def candidate_files(artifacts, version):
-    filename = f"kobra-lan-cli_{version}-1_all.deb"
-    data = (artifacts / filename).read_bytes()
-    digest = hashlib.sha256(data).hexdigest()
-    sums = (artifacts / "SHA256SUMS").read_bytes()
-    if sums != f"{digest}  {filename}\n".encode():
+    deb_name = f"kobra-lan-cli_{version}-1_all.deb"
+    deb_data = (artifacts / deb_name).read_bytes()
+    deb_digest = hashlib.sha256(deb_data).hexdigest()
+    local_sums = (artifacts / "SHA256SUMS").read_bytes()
+    if local_sums != f"{deb_digest}  {deb_name}\n".encode():
         raise ValueError("Local SHA256SUMS does not match the release package")
     for name, distribution in (("debian13", "debian:13"), ("ubuntu2404", "ubuntu:24.04")):
         proof = json.loads((artifacts / "proofs" / f"{name}.json").read_text())
-        if proof != {"distribution": distribution, "version": version, "sha256": digest, "passed": True}:
+        if proof != {"distribution": distribution, "version": version, "sha256": deb_digest, "passed": True}:
             raise ValueError(f"Acceptance did not pass for the tested package: {distribution}")
-    return {filename: data, "SHA256SUMS": sums}
+    files = {deb_name: deb_data}
+    digests = {deb_name: deb_digest}
+    for target in BINARY_TARGETS:
+        archive_name = target.archive_name(version)
+        archive_data = (artifacts / archive_name).read_bytes()
+        archive_digest = hashlib.sha256(archive_data).hexdigest()
+        proof = json.loads((artifacts / "proofs" / f"{target.name}.json").read_text())
+        if proof != expected_proof(target, version, archive_digest):
+            raise ValueError(f"Acceptance did not pass for standalone binary: {target.name}")
+        files[archive_name] = archive_data
+        digests[archive_name] = archive_digest
+    unified_sums = "".join(f"{digests[name]}  {name}\n" for name in sorted(digests)).encode("utf-8")
+    files["SHA256SUMS"] = unified_sums
+    return files
 
 
 def tagged_commit(api, tag):

@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- Add standalone `--onefile` cross-platform release binaries and unified
+  multi-asset release publication across Linux (`amd64`, `arm64`), macOS
+  (`arm64`, `x86_64`), and Windows (`amd64`) without changing runtime package
+  dependencies:
+  - Isolate PyInstaller in a dedicated non-default `[dependency-groups]`
+    `packaging` group in `pyproject.toml` locked in `uv.lock`, keeping
+    `project.dependencies` (`cryptography>=41`), `requirements-runtime.txt`,
+    Python sdist/wheel `Requires-Dist`, and Debian `Depends` unchanged.
+  - Add `scripts/binary_targets.py`, `scripts/build_binary.py`, and
+    `scripts/accept_binary.py` to stage allowlisted `kobra_lan` sources, build
+    PyInstaller `--onefile` executables with explicit hidden imports for
+    dynamic `cryptography` modules, package deterministic archives containing
+    only `<stem>/<exe>`, `<stem>/LICENSE`, and `<stem>/NOTICE.md`, verify
+    archive safety/licenses/mode bits and offline outside-checkout execution
+    (including bundled `cryptography` verification via offline `doctor` and
+    Python-free `debian:12-slim` `--network none` verification on Linux), and
+    emit SHA-256-bound acceptance proofs.
+  - Extend `.github/workflows/package-checks.yml` with the 5-target `binary`
+    build-and-acceptance matrix (`linux_amd64` on `ubuntu-24.04` in `debian:12`,
+    `linux_arm64` on `ubuntu-24.04-arm` in `debian:12`, `macos_arm64` on
+    `macos-latest`, `macos_x86_64` on `macos-15-intel`, and `windows_amd64` on
+    `windows-latest`), and update `.github/workflows/release.yml` and
+    `scripts/publish_release.py` to gate publication on all 7 digest-bound
+    proofs (`debian13`, `ubuntu2404`, and all 5 standalone targets) and publish
+    all 6 release artifacts plus one unified canonically sorted `SHA256SUMS`
+    with unsigned macOS Gatekeeper / Windows SmartScreen release-note notices.
+  - Add offline unit tests in `tests/test_binary_packaging.py`, expand
+    `tests/test_publish_release.py` for multi-asset publication and standalone
+    proof verification, and update `README.md`, `docs/releases.md`,
+    `docs/compatibility.md`, `docs/development.md`, and `ROADMAP.md`.
 - Qualify native Windows (`amd64`, Python `>=3.11`) for offline CI and
   source/wheel/venv installation without weakening Linux or macOS security
   invariants or adding third-party runtime dependencies:

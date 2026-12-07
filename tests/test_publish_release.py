@@ -8,6 +8,7 @@ import unittest
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request
 
+from scripts.binary_targets import BINARY_TARGETS, expected_proof
 from scripts.publish_release import SafeRedirect, publish
 
 COMMIT = "a" * 40
@@ -82,6 +83,19 @@ class PublicationTests(unittest.TestCase):
         for name, distro in (("debian13", "debian:13"), ("ubuntu2404", "ubuntu:24.04")):
             (self.root / 'proofs' / f'{name}.json').write_text(json.dumps(
                 {"distribution": distro, "version": "0.2.1", "sha256": self.digest, "passed": True}))
+        self.binary_archives = {}
+        self.binary_digests = {}
+        for target in BINARY_TARGETS:
+            archive_name = target.archive_name("0.2.1")
+            payload = f"synthetic standalone archive for {target.name}".encode("utf-8")
+            (self.root / archive_name).write_bytes(payload)
+            digest = hashlib.sha256(payload).hexdigest()
+            self.binary_archives[target.name] = archive_name
+            self.binary_digests[archive_name] = digest
+            (self.root / 'proofs' / f'{target.name}.json').write_text(
+                json.dumps(expected_proof(target, "0.2.1", digest))
+            )
+        self.expected_assets = {self.filename, *self.binary_archives.values(), 'SHA256SUMS'}
         self.notes = self.root / 'CHANGELOG.md'
         self.notes.write_text('# Changelog\n\n## Unreleased\n\nNot published.\n\n## 0.2.1\n\nVersion notes.\n\n## 0.2.0\n\nOld notes.\n')
 
@@ -97,14 +111,22 @@ class PublicationTests(unittest.TestCase):
         api = FakeAPI(annotated=True)
         self.assertEqual(self.publish(api), 'https://example.invalid/release')
         self.assertFalse(api.release['draft'])
-        self.assertEqual({a['name'] for a in api.release['assets']}, {self.filename, 'SHA256SUMS'})
+        self.assertEqual({a['name'] for a in api.release['assets']}, self.expected_assets)
         self.assertEqual(api.release['target_commitish'], COMMIT)
         self.assertIn('Version notes.', api.release['body'])
         self.assertNotIn('Not published.', api.release['body'])
         self.assertNotIn('Old notes.', api.release['body'])
         self.assertIn(COMMIT, api.release['body'])
+        for target in BINARY_TARGETS:
+            self.assertIn(target.name, api.release['body'])
+        self.assertIn('Gatekeeper', api.release['body'])
+        self.assertIn('SmartScreen', api.release['body'])
+        sums_asset = next(a for a in api.release['assets'] if a['name'] == 'SHA256SUMS')
+        all_digests = {self.filename: self.digest, **self.binary_digests}
+        expected_sums = "".join(f"{all_digests[name]}  {name}\n" for name in sorted(all_digests)).encode("utf-8")
+        self.assertEqual(api.data[sums_asset['id']], expected_sums)
         reads = [p for m, p in api.log if m == 'GET' and p.startswith('/releases/assets/')]
-        self.assertEqual(len(reads), 2)
+        self.assertEqual(len(reads), len(self.expected_assets))
         self.assertEqual(api.log[-1], ('PATCH', '/releases/1'))
 
     def test_interrupted_upload_leaves_draft_and_retry_replaces_only_draft_assets(self):
@@ -112,14 +134,14 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaises(OSError):
             self.publish(api)
         self.assert_unpublished(api)
-        self.assertEqual(len(api.release['assets']), 1)
+        self.assertEqual(len(api.release['assets']), len(self.expected_assets) - 1)
         api.interrupt = None
         self.publish(api)
         self.assertTrue(any(method == 'DELETE' for method, _ in api.log))
         self.assertEqual(api.publication_count, 1)
 
     def test_remote_corruption_never_publishes(self):
-        for filename in (self.filename, 'SHA256SUMS'):
+        for filename in (self.filename, self.binary_archives['windows_amd64'], 'SHA256SUMS'):
             with self.subTest(filename=filename):
                 api = FakeAPI(corrupt=filename)
                 with self.assertRaisesRegex(ValueError, 'Remote checksum mismatch'):
@@ -139,6 +161,38 @@ class PublicationTests(unittest.TestCase):
                 self.publish(api)
             self.assertEqual(api.log, [])
             proof.write_text(original)
+
+    def test_missing_failed_or_mismatched_standalone_proof_or_archive_has_no_api_calls(self):
+        target = BINARY_TARGETS[2]  # macos_arm64
+        proof = self.root / 'proofs' / f'{target.name}.json'
+        original_proof = proof.read_text()
+        valid_payload = json.loads(original_proof)
+        for replacement in (
+            {**valid_payload, "passed": False},
+            {**valid_payload, "sha256": "0" * 64},
+            {**valid_payload, "archive": "other.tar.gz"},
+            {**valid_payload, "target": "macos_x86_64"},
+            None,
+        ):
+            with self.subTest(replacement=replacement):
+                if replacement is None:
+                    proof.unlink()
+                else:
+                    proof.write_text(json.dumps(replacement))
+                api = FakeAPI()
+                with self.assertRaises((ValueError, FileNotFoundError)):
+                    self.publish(api)
+                self.assertEqual(api.log, [])
+                proof.write_text(original_proof)
+
+        archive = self.root / self.binary_archives[target.name]
+        original_bytes = archive.read_bytes()
+        archive.unlink()
+        api = FakeAPI()
+        with self.assertRaises(FileNotFoundError):
+            self.publish(api)
+        self.assertEqual(api.log, [])
+        archive.write_bytes(original_bytes)
 
     def test_local_checksum_failure_has_no_api_calls(self):
         (self.root / self.filename).write_bytes(b'changed after acceptance')
