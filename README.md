@@ -10,13 +10,13 @@ See the [compatibility matrix](docs/compatibility.md) for supported models (incl
 
 ## Experimental packages
 
-Versioned Debian `.deb` packages and standalone `--onefile` binary archives are distributed through [GitHub Releases](https://github.com/eduardobittencourt/kobra-lan-cli/releases). Select a published version with the target asset and `SHA256SUMS` attached (standalone binary archives are attached starting with tagged releases after `0.7.0`); CI artifacts and merged source alone do not establish package availability. Debian 13 and Ubuntu 24.04 on amd64 are the `.deb` acceptance targets, and Linux (`amd64`, `arm64`), macOS (`arm64`, `x86_64`), and Windows (`amd64`) are the standalone binary offline-CI acceptance targets. There is no hosted apt repository or automatic update channel.
+Versioned Debian `.deb` packages and standalone `--onefile` binary archives are distributed through [GitHub Releases](https://github.com/eduardobittencourt/kobra-lan-cli/releases). Select a published version with the target asset and `SHA256SUMS` attached (standalone binary archives are attached starting with `0.8.0`); CI artifacts and merged source alone do not establish package availability. Debian 13 and Ubuntu 24.04 on amd64 are the `.deb` acceptance targets, and Linux (`amd64`, `arm64`), macOS (`arm64`, `x86_64`), and Windows (`amd64`) are the standalone binary offline-CI acceptance targets. There is no hosted apt repository or automatic update channel.
 
-To install the Debian package, download the `.deb` and `SHA256SUMS` from the same release into an empty directory, then verify and install. Replace the `.deb` filename with the asset from your selected release:
+To install the Debian package, download the `.deb` and `SHA256SUMS` from the same release into an empty directory, then verify and install. The example uses `0.8.0`; replace the `.deb` filename with the asset from your selected release:
 
 ```sh
 sha256sum --ignore-missing --check SHA256SUMS
-sudo apt install ./kobra-lan-cli_0.7.0-1_all.deb
+sudo apt install ./kobra-lan-cli_0.8.0-1_all.deb
 /usr/bin/kobra-lan --version
 /usr/bin/kobra-lan --help
 ```
