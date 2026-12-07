@@ -546,10 +546,12 @@ if IS_WINDOWS:
         return protected and not has_null_dacl
 
     def _win_open_dir_handle(path):
+        # Omit FILE_SHARE_DELETE so NTFS blocks renaming or deleting the held
+        # directory (or its ancestors) while this DirectoryHandle remains open.
         handle = _kernel32.CreateFileW(
             os.fspath(path),
             _FILE_LIST_DIRECTORY | _FILE_READ_ATTRIBUTES,
-            _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
+            _FILE_SHARE_READ | _FILE_SHARE_WRITE,
             None,
             _OPEN_EXISTING,
             _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT,

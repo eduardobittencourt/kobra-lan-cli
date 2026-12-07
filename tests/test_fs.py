@@ -147,22 +147,50 @@ class FilesystemAbstractionTests(unittest.TestCase):
 
     @unittest.skipUnless(fs.IS_WINDOWS, "Windows protected DACL enforcement test")
     def test_windows_unprotected_dacl_rejected_and_new_files_protected_at_creation(self):
-        # Creating a private file in a non-private parent applies a protected DACL atomically.
+        # Creating a private file in a non-private parent passes a protected DACL to CreateFileW.
         shared = self.root / "shared_parent"
         shared.mkdir()
         fs._win_set_protected_dacl(shared, is_dir=True, extra_sids=("S-1-5-32-545",))
+        real_create_file = fs._kernel32.CreateFileW
+        observed_protected = []
+
+        def spy_create_file(path, access, share, sec_attr, disposition, flags, template):
+            self.assertIsNotNone(sec_attr)
+            sd_ptr = sec_attr._obj.lpSecurityDescriptor
+            self.assertTrue(sd_ptr)
+            control = fs.wintypes.WORD(0)
+            revision = fs.wintypes.DWORD(0)
+            self.assertTrue(
+                fs._advapi32.GetSecurityDescriptorControl(
+                    fs.ctypes.c_void_p(sd_ptr),
+                    fs.ctypes.byref(control),
+                    fs.ctypes.byref(revision),
+                )
+            )
+            observed_protected.append(bool(control.value & fs._SE_DACL_PROTECTED))
+            return real_create_file(path, access, share, sec_attr, disposition, flags, template)
+
+        renamed = self.root / "shared_renamed"
         with fs.open_directory(shared, create=False, require_private=False) as parent:
-            fd = fs.create_private_file(parent, "secret.bin", binary=True, private=True)
+            # While DirectoryHandle is held, NTFS blocks renaming the pinned directory.
+            with self.assertRaises(OSError):
+                shared.rename(renamed)
+            with patch.object(fs._kernel32, "CreateFileW", side_effect=spy_create_file):
+                fd = fs.create_private_file(parent, "secret.bin", binary=True, private=True)
             os.close(fd)
+        self.assertEqual(observed_protected, [True])
         secret_path = shared / "secret.bin"
         self.assertTrue(fs.is_dacl_protected(secret_path))
         self.assertTrue(fs._win_is_private_acl(secret_path))
 
-        # An unprotected DACL with only owner ACEs is still rejected without mutating its ACL.
-        unprotected_dir = self.root / "unprotected_dir"
+        # An unprotected DACL with only allowed owner/user/SYSTEM trustees is rejected on the protection bit alone.
+        private_parent = self.root / "private_parent"
+        private_parent.mkdir()
+        fs.set_private_permissions(private_parent, is_dir=True)
+        unprotected_dir = private_parent / "unprotected_dir"
         unprotected_dir.mkdir()
         fs.set_private_permissions(unprotected_dir, is_dir=True)
-        # Clear SE_DACL_PROTECTED while leaving the owner-only ACEs in place.
+        # Clear SE_DACL_PROTECTED while inheriting only private_parent's owner-only ACEs.
         dacl_ptr = fs.ctypes.c_void_p()
         sd_ptr = fs.ctypes.c_void_p()
         err = fs._advapi32.GetNamedSecurityInfoW(
@@ -190,7 +218,18 @@ class FilesystemAbstractionTests(unittest.TestCase):
         finally:
             if sd_ptr.value:
                 fs._kernel32.LocalFree(sd_ptr)
-        self.assertFalse(fs.is_dacl_protected(unprotected_dir))
+        user_sid, owner_sid = fs._win_current_user_and_owner_sids()
+        allowed_owners = {user_sid, owner_sid}
+        allowed_trustees = {user_sid, owner_sid, fs._SYSTEM_SID}
+        obj_owner, protected, allowed_sids, has_unknown, has_null_dacl = fs._win_inspect_security(
+            unprotected_dir
+        )
+        self.assertFalse(protected)
+        self.assertFalse(has_unknown)
+        self.assertFalse(has_null_dacl)
+        self.assertIn(obj_owner, allowed_owners)
+        self.assertTrue(allowed_sids)
+        self.assertTrue(all(sid in allowed_trustees for sid in allowed_sids))
         with self.assertRaises(fs.PrivateStorageError):
             fs.open_directory(unprotected_dir, create=False, require_private=True)
         self.assertFalse(fs.is_dacl_protected(unprotected_dir))

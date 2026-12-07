@@ -881,15 +881,14 @@ def _wait_windows_writer(done, deadline, proc):
     return True
 
 
-def _cancel_windows_writer(state, done):
-    for _ in range(25):
-        if done.is_set():
-            return
+def _stop_windows_writer(thread, state, cancel, done):
+    cancel.set()
+    while thread.is_alive():
         tid = state["tid"]
         if tid is not None:
             fs.cancel_synchronous_io(tid)
-        if done.wait(0.02):
-            return
+        done.wait(0.02)
+        thread.join(timeout=0.05)
 
 
 def _write_fd_windows(fd, view, deadline, proc):
@@ -908,10 +907,15 @@ def _write_fd_windows(fd, view, deadline, proc):
         daemon=True,
     )
     thread.start()
-    if not _wait_windows_writer(done, deadline, proc):
-        cancel.set()
-        _cancel_windows_writer(state, done)
-    thread.join(timeout=0.5)
+    try:
+        completed = _wait_windows_writer(done, deadline, proc)
+    except BaseException:
+        _stop_windows_writer(thread, state, cancel, done)
+        raise
+    if completed:
+        thread.join()
+    else:
+        _stop_windows_writer(thread, state, cancel, done)
     if state["error"] is not None:
         raise state["error"]
     return state["written"], state["completed"]
@@ -1009,13 +1013,20 @@ def _kill_ffmpeg_process(proc):
             pass
 
 
+def _wait_killed_ffmpeg(proc):
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def _finish_ffmpeg(proc, deadline):
     remaining = max(0.1, deadline - time.monotonic())
     try:
         proc.wait(timeout=remaining)
     except subprocess.TimeoutExpired:
         _kill_ffmpeg_process(proc)
-        proc.wait()
+        _wait_killed_ffmpeg(proc)
         raise CameraOperationError("Timed out decoding camera snapshot") from None
     if proc.returncode != 0:
         raise CameraOperationError("ffmpeg failed to decode a frame from the camera stream")
@@ -1065,7 +1076,7 @@ def _decode_snapshot_with_ffmpeg(ffmpeg_bin, image_format, conn, response, first
         _finish_ffmpeg(proc, deadline)
     except BaseException:
         _kill_ffmpeg_process(proc)
-        proc.wait()
+        _wait_killed_ffmpeg(proc)
         raise
     finally:
         if watchdog is not None:

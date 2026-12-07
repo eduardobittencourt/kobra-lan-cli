@@ -734,6 +734,88 @@ class CameraSnapshotAndPipeTests(unittest.TestCase):
                 self.assertEqual(killed, [True])
                 self.assertEqual(run_mock.call_args.kwargs.get("timeout"), 2)
 
+    def test_finish_ffmpeg_bounds_wait_when_killed_process_survives(self):
+        wait_timeouts = []
+
+        class StubbornProc:
+            pid = 9999
+            returncode = None
+
+            def poll(self):
+                return None
+
+            def kill(self):
+                raise OSError("access denied")
+
+            def wait(self, timeout=None):
+                wait_timeouts.append(timeout)
+                raise subprocess.TimeoutExpired(["ffmpeg"], timeout)
+
+        proc = StubbornProc()
+        deadline = time.monotonic() + 0.1
+        with patch.object(camera.fs, "IS_WINDOWS", True), \
+                patch("kobra_lan.camera.subprocess.run", side_effect=FileNotFoundError):
+            with self.assertRaises(camera.CameraOperationError):
+                camera._finish_ffmpeg(proc, deadline)
+        self.assertEqual(len(wait_timeouts), 2)
+        self.assertEqual(wait_timeouts[1], 2)
+
+    def test_windows_writer_stops_worker_before_returning_on_interrupt_or_timeout(self):
+        # Case 1: KeyboardInterrupt during wait cancels and joins worker before unwinding.
+        started = threading.Event()
+        cancelled = threading.Event()
+        worker_exited = threading.Event()
+
+        def blocking_write(_fd, chunk):
+            started.set()
+            cancelled.wait(timeout=2.0)
+            worker_exited.set()
+            return 0, camera._WIN_ERROR_OPERATION_ABORTED
+
+        def fake_cancel(_tid):
+            cancelled.set()
+            return True
+
+        def interrupt_wait(done, deadline, proc):
+            started.wait(timeout=2.0)
+            raise KeyboardInterrupt
+
+        payload = memoryview(b"x" * 2048)
+        deadline = time.monotonic() + 5.0
+        with patch.object(camera.fs, "IS_WINDOWS", True), \
+                patch.object(camera.fs, "win_write_fd", side_effect=blocking_write, create=True), \
+                patch.object(camera.fs, "cancel_synchronous_io", side_effect=fake_cancel, create=True), \
+                patch.object(camera, "_wait_windows_writer", side_effect=interrupt_wait):
+            with self.assertRaises(KeyboardInterrupt):
+                camera._write_fd_windows(1, payload, deadline, None)
+        self.assertTrue(cancelled.is_set())
+        self.assertTrue(worker_exited.is_set())
+
+        # Case 2: Timeout waits until worker finishes before returning the final byte count.
+        started.clear()
+        cancelled.clear()
+        late_done = threading.Event()
+
+        def slow_complete_write(_fd, chunk):
+            started.set()
+            cancelled.wait(timeout=2.0)
+            time.sleep(0.05)
+            late_done.set()
+            return len(chunk), 0
+
+        def timeout_wait(done, deadline, proc):
+            started.wait(timeout=2.0)
+            return False
+
+        with patch.object(camera.fs, "IS_WINDOWS", True), \
+                patch.object(camera.fs, "win_write_fd", side_effect=slow_complete_write, create=True), \
+                patch.object(camera.fs, "cancel_synchronous_io", side_effect=fake_cancel, create=True), \
+                patch.object(camera, "_wait_windows_writer", side_effect=timeout_wait):
+            written, completed = camera._write_fd_windows(1, memoryview(b"x" * 2048), time.monotonic() + 5.0, None)
+        self.assertTrue(late_done.is_set())
+        self.assertEqual(written, 1024)
+        self.assertFalse(completed)
+
     def test_pipe_enforces_deadline_and_counts_partial_write_when_stdout_blocks(self):
         self.server.chunks = [SYNTHETIC_FLV[:16]] + [b"\x00" * 65536] * 32
         read_fd, write_fd = os.pipe()
