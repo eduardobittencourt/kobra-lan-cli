@@ -158,8 +158,9 @@ def execute(config, path, expected_sha256, state_dir, remote_name=None):
 @contextmanager
 def device_lock(directory):
     """Serialize cooperating callers by device, retaining the lock inode after close."""
-    with open_directory(directory, create=True) as parent:
-        with fs.acquire_file_lock(
+    with (
+        open_directory(directory, create=True) as parent,
+        fs.acquire_file_lock(
             parent,
             '.device.lock',
             exclusive=True,
@@ -170,8 +171,9 @@ def device_lock(directory):
             error_cls=ProtocolError,
             private_message="Device operation lock must be a private user-owned regular file",
             busy_error=ProtocolError("Another device operation is active for this device; no command was sent"),
-        ):
-            yield parent
+        ),
+    ):
+        yield parent
 
 
 def execute_locked(config, data, manifest, directory, directory_fd):

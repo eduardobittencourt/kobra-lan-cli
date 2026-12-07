@@ -227,8 +227,7 @@ class Registry:
         if name not in data['profiles']:
             raise ProfileSelectionError(UNKNOWN_PROFILE)
         path = self.path(name)
-        with open_directory(self.root / 'profiles'):
-            pass
+        open_directory(self.root / 'profiles').close()
         with open_directory(path.parent) as handle:
             raw = read_json(handle, path.name)
             cfg = Config(**raw)

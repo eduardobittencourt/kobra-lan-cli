@@ -239,8 +239,20 @@ jobs:
           uv sync --locked --python 3.12 --no-build --no-install-project
       - name: Lint
         run: .venv\Scripts\ruff.exe check kobra_lan scripts tests
-      - name: Offline tests (no printer access)
-        run: .venv\Scripts\python.exe -m unittest discover -s tests -v
+      - name: Offline tests with coverage (no printer access)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          .venv\Scripts\coverage.exe run -m unittest discover -s tests -v
+          New-Item -ItemType Directory -Force -Path build\windows-coverage | Out-Null
+          .venv\Scripts\coverage.exe xml -o build\windows-coverage\windows-coverage.xml
+          .venv\Scripts\python.exe -c "from pathlib import Path; import xml.etree.ElementTree as ET; p = Path('build/windows-coverage/windows-coverage.xml'); tree = ET.parse(p); root = tree.getroot(); bs = chr(92); [setattr(el, 'text', el.text.replace(bs, '/')) for el in root.findall('./sources/source') if el.text]; [el.set('filename', el.get('filename').replace(bs, '/')) for el in root.iter('class') if el.get('filename')]; tree.write(p, encoding='utf-8', xml_declaration=True)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-coverage-${{ github.run_id }}
+          overwrite: true
+          path: build/windows-coverage/windows-coverage.xml
+          if-no-files-found: error
+          retention-days: 7
       - name: Outside-checkout Python archive and wheel acceptance
         run: |
           $PSNativeCommandUseErrorActionPreference = $true

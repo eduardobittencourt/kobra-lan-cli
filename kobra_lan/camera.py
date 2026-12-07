@@ -793,31 +793,34 @@ def _wait_fd_writable(fd, deadline, proc):
     return "ready" if writable else "retry"
 
 
-def _write_fd_with_deadline(fd, data, deadline, *, proc=None):
-    """Write bytes to a file descriptor before deadline; return (bytes_written, completed)."""
-    view = memoryview(data)
-    total_written = 0
-    if fs.IS_WINDOWS:
-        while view:
-            if proc is not None and proc.poll() is not None:
-                return total_written, False
-            if deadline is not None and time.monotonic() >= deadline:
-                return total_written, False
-            chunk = view[:4096]
-            try:
-                written = os.write(fd, chunk)
-            except BrokenPipeError:
-                raise _PartialBrokenPipe(total_written) from None
-            except OSError as err:
-                if getattr(err, "winerror", None) in (109, 232) or err.errno in (errno.EPIPE, errno.EINVAL):
-                    raise _PartialBrokenPipe(total_written) from None
-                raise
-            if written <= 0:
-                return total_written, False
-            total_written += written
-            view = view[written:]
-        return total_written, True
+def _write_chunk_windows(fd, chunk, total_written):
+    try:
+        return os.write(fd, chunk)
+    except BrokenPipeError:
+        raise _PartialBrokenPipe(total_written) from None
+    except OSError as err:
+        if getattr(err, "winerror", None) in (109, 232) or err.errno in (errno.EPIPE, errno.EINVAL):
+            raise _PartialBrokenPipe(total_written) from None
+        raise
 
+
+def _write_fd_windows(fd, view, deadline, proc):
+    total_written = 0
+    while view:
+        if proc is not None and proc.poll() is not None:
+            return total_written, False
+        if deadline is not None and time.monotonic() >= deadline:
+            return total_written, False
+        written = _write_chunk_windows(fd, view[:4096], total_written)
+        if written <= 0:
+            return total_written, False
+        total_written += written
+        view = view[written:]
+    return total_written, True
+
+
+def _write_fd_posix(fd, view, deadline, proc):
+    total_written = 0
     was_blocking = os.get_blocking(fd)
     os.set_blocking(fd, False)
     try:
@@ -843,6 +846,14 @@ def _write_fd_with_deadline(fd, data, deadline, *, proc=None):
             os.set_blocking(fd, was_blocking)
         except OSError:
             pass
+
+
+def _write_fd_with_deadline(fd, data, deadline, *, proc=None):
+    """Write bytes to a file descriptor before deadline; return (bytes_written, completed)."""
+    view = memoryview(data)
+    if fs.IS_WINDOWS:
+        return _write_fd_windows(fd, view, deadline, proc)
+    return _write_fd_posix(fd, view, deadline, proc)
 
 
 def _feed_flv_to_ffmpeg(proc, conn, response, first_chunk, deadline):

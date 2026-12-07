@@ -31,6 +31,8 @@ DEFAULT_PRIVATE_MESSAGE = "Managed storage must be user-owned with directories 0
 DEFAULT_WINDOWS_PRIVATE_MESSAGE = (
     "Managed storage must be owned by the current user with protected private permissions"
 )
+_SYMLINK_ERROR_MESSAGE = "Symbolic links and NTFS reparse points are not allowed"
+_NOT_A_DIRECTORY_MESSAGE = "Not a directory"
 
 
 class PrivateStorageError(OSError):
@@ -131,7 +133,7 @@ if IS_WINDOWS:
             ("dwHighDateTime", wintypes.DWORD),
         ]
 
-    class _BY_HANDLE_FILE_INFORMATION(ctypes.Structure):
+    class _ByHandleFileInformation(ctypes.Structure):
         _fields_ = [
             ("dwFileAttributes", wintypes.DWORD),
             ("ftCreationTime", _FILETIME),
@@ -154,19 +156,19 @@ if IS_WINDOWS:
             ("hEvent", wintypes.HANDLE),
         ]
 
-    class _SID_AND_ATTRIBUTES(ctypes.Structure):
+    class _SidAndAttributes(ctypes.Structure):
         _fields_ = [
             ("Sid", ctypes.c_void_p),
             ("Attributes", wintypes.DWORD),
         ]
 
-    class _TOKEN_USER(ctypes.Structure):
-        _fields_ = [("User", _SID_AND_ATTRIBUTES)]
+    class _TokenUser(ctypes.Structure):
+        _fields_ = [("User", _SidAndAttributes)]
 
-    class _TOKEN_OWNER(ctypes.Structure):
+    class _TokenOwner(ctypes.Structure):
         _fields_ = [("Owner", ctypes.c_void_p)]
 
-    class _TRUSTEE_W(ctypes.Structure):
+    class _TrusteeW(ctypes.Structure):
         _fields_ = [
             ("pMultipleTrustee", ctypes.c_void_p),
             ("MultipleTrusteeOperation", wintypes.DWORD),
@@ -175,31 +177,31 @@ if IS_WINDOWS:
             ("ptstrName", ctypes.c_void_p),
         ]
 
-    class _EXPLICIT_ACCESS_W(ctypes.Structure):
+    class _ExplicitAccessW(ctypes.Structure):
         _fields_ = [
             ("grfAccessPermissions", wintypes.DWORD),
             ("grfAccessMode", wintypes.DWORD),
             ("grfInheritance", wintypes.DWORD),
-            ("Trustee", _TRUSTEE_W),
+            ("Trustee", _TrusteeW),
         ]
 
-    class _ACL_SIZE_INFORMATION(ctypes.Structure):
+    class _AclSizeInformation(ctypes.Structure):
         _fields_ = [
             ("AceCount", wintypes.DWORD),
             ("AclBytesInUse", wintypes.DWORD),
             ("AclBytesFree", wintypes.DWORD),
         ]
 
-    class _ACE_HEADER(ctypes.Structure):
+    class _AceHeader(ctypes.Structure):
         _fields_ = [
             ("AceType", ctypes.c_ubyte),
             ("AceFlags", ctypes.c_ubyte),
             ("AceSize", wintypes.WORD),
         ]
 
-    class _ACCESS_ALLOWED_ACE(ctypes.Structure):
+    class _AccessAllowedAce(ctypes.Structure):
         _fields_ = [
-            ("Header", _ACE_HEADER),
+            ("Header", _AceHeader),
             ("Mask", wintypes.DWORD),
             ("SidStart", wintypes.DWORD),
         ]
@@ -229,7 +231,7 @@ if IS_WINDOWS:
 
     _kernel32.GetFileInformationByHandle.argtypes = [
         wintypes.HANDLE,
-        ctypes.POINTER(_BY_HANDLE_FILE_INFORMATION),
+        ctypes.POINTER(_ByHandleFileInformation),
     ]
     _kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
 
@@ -282,7 +284,7 @@ if IS_WINDOWS:
 
     _advapi32.SetEntriesInAclW.argtypes = [
         wintypes.ULONG,
-        ctypes.POINTER(_EXPLICIT_ACCESS_W),
+        ctypes.POINTER(_ExplicitAccessW),
         ctypes.c_void_p,
         ctypes.POINTER(ctypes.c_void_p),
     ]
@@ -364,11 +366,11 @@ if IS_WINDOWS:
             raise ctypes.WinError(ctypes.get_last_error())
         try:
             user_buf = _win_query_token_info(token, _TOKEN_USER_CLASS)
-            user_struct = ctypes.cast(user_buf, ctypes.POINTER(_TOKEN_USER)).contents
+            user_struct = ctypes.cast(user_buf, ctypes.POINTER(_TokenUser)).contents
             user_sid = _win_sid_to_string(user_struct.User.Sid)
 
             owner_buf = _win_query_token_info(token, _TOKEN_OWNER_CLASS)
-            owner_struct = ctypes.cast(owner_buf, ctypes.POINTER(_TOKEN_OWNER)).contents
+            owner_struct = ctypes.cast(owner_buf, ctypes.POINTER(_TokenOwner)).contents
             owner_sid = _win_sid_to_string(owner_struct.Owner)
             return user_sid, owner_sid
         finally:
@@ -386,7 +388,7 @@ if IS_WINDOWS:
         sid_ptrs = []
         new_acl = ctypes.c_void_p()
         try:
-            entries = (_EXPLICIT_ACCESS_W * len(sid_strings))()
+            entries = (_ExplicitAccessW * len(sid_strings))()
             for index, sid_str in enumerate(sid_strings):
                 sid_ptr = ctypes.c_void_p()
                 if not _advapi32.ConvertStringSidToSidW(sid_str, ctypes.byref(sid_ptr)):
@@ -459,7 +461,7 @@ if IS_WINDOWS:
             if not dacl_ptr.value:
                 return owner_sid, dacl_protected, (), True, True
 
-            size_info = _ACL_SIZE_INFORMATION()
+            size_info = _AclSizeInformation()
             if not _advapi32.GetAclInformation(
                 dacl_ptr,
                 ctypes.byref(size_info),
@@ -470,12 +472,12 @@ if IS_WINDOWS:
 
             allowed_sids = []
             has_unknown_allow_ace = False
-            sid_offset = _ACCESS_ALLOWED_ACE.SidStart.offset
+            sid_offset = _AccessAllowedAce.SidStart.offset
             for index in range(size_info.AceCount):
                 ace_ptr = ctypes.c_void_p()
                 if not _advapi32.GetAce(dacl_ptr, index, ctypes.byref(ace_ptr)):
                     raise ctypes.WinError(ctypes.get_last_error())
-                header = ctypes.cast(ace_ptr, ctypes.POINTER(_ACE_HEADER)).contents
+                header = ctypes.cast(ace_ptr, ctypes.POINTER(_AceHeader)).contents
                 if header.AceType == _ACCESS_ALLOWED_ACE_TYPE:
                     trustee_sid = _win_sid_to_string(ctypes.c_void_p(ace_ptr.value + sid_offset))
                     allowed_sids.append(trustee_sid)
@@ -520,13 +522,13 @@ if IS_WINDOWS:
         if handle is None or handle == _INVALID_HANDLE_VALUE:
             raise ctypes.WinError(ctypes.get_last_error())
         try:
-            info = _BY_HANDLE_FILE_INFORMATION()
+            info = _ByHandleFileInformation()
             if not _kernel32.GetFileInformationByHandle(handle, ctypes.byref(info)):
                 raise ctypes.WinError(ctypes.get_last_error())
             if info.dwFileAttributes & _FILE_ATTRIBUTE_REPARSE_POINT:
-                raise OSError(errno.ELOOP, "Symbolic links and NTFS reparse points are not allowed", os.fspath(path))
+                raise OSError(errno.ELOOP, _SYMLINK_ERROR_MESSAGE, os.fspath(path))
             if not (info.dwFileAttributes & _FILE_ATTRIBUTE_DIRECTORY):
-                raise NotADirectoryError(errno.ENOTDIR, "Not a directory", os.fspath(path))
+                raise NotADirectoryError(errno.ENOTDIR, _NOT_A_DIRECTORY_MESSAGE, os.fspath(path))
             identity = (
                 info.dwVolumeSerialNumber,
                 (info.nFileIndexHigh << 32) | info.nFileIndexLow,
@@ -538,7 +540,7 @@ if IS_WINDOWS:
 
     def _win_file_info_for_fd(fd):
         osf = msvcrt.get_osfhandle(fd)
-        info = _BY_HANDLE_FILE_INFORMATION()
+        info = _ByHandleFileInformation()
         if not _kernel32.GetFileInformationByHandle(wintypes.HANDLE(osf), ctypes.byref(info)):
             raise ctypes.WinError(ctypes.get_last_error())
         return info
@@ -586,7 +588,7 @@ class DirectoryHandle:
         if self._closed:
             raise OSError(errno.EBADF, "Bad file descriptor")
         if IS_WINDOWS:
-            info = _BY_HANDLE_FILE_INFORMATION()
+            info = _ByHandleFileInformation()
             if not _kernel32.GetFileInformationByHandle(self._win_handle, ctypes.byref(info)):
                 raise ctypes.WinError(ctypes.get_last_error())
             return (
@@ -655,6 +657,35 @@ def check_private_dir(handle, *, error_cls=PrivateStorageError, message=None):
         raise error_cls(msg)
 
 
+def _check_private_file_windows(fd, path, error_cls, message, require_single_link):
+    msg = message or DEFAULT_WINDOWS_PRIVATE_MESSAGE
+    if path is None:
+        raise ValueError("Windows private file validation requires the file path")
+    st = os.lstat(path)
+    if is_reparse_or_symlink(st) or not stat.S_ISREG(st.st_mode):
+        raise error_cls(msg)
+    info = _win_file_info_for_fd(fd)
+    if info.dwFileAttributes & (_FILE_ATTRIBUTE_REPARSE_POINT | _FILE_ATTRIBUTE_DIRECTORY):
+        raise error_cls(msg)
+    if require_single_link and info.nNumberOfLinks != 1:
+        raise error_cls(msg)
+    fd_st = os.fstat(fd)
+    if (st.st_dev, st.st_ino) != (fd_st.st_dev, fd_st.st_ino) or not _win_is_private_acl(path):
+        raise error_cls(msg)
+
+
+def _check_private_file_posix(fd, error_cls, message, require_single_link):
+    msg = message or DEFAULT_PRIVATE_MESSAGE
+    current = os.fstat(fd)
+    if (
+        current.st_uid != os.geteuid()
+        or not stat.S_ISREG(current.st_mode)
+        or stat.S_IMODE(current.st_mode) != 0o600
+        or (require_single_link and current.st_nlink != 1)
+    ):
+        raise error_cls(msg)
+
+
 def check_private_file(
     fd,
     *,
@@ -665,32 +696,9 @@ def check_private_file(
 ):
     """Verify that an open file descriptor refers to a private user-owned regular file."""
     if IS_WINDOWS:
-        msg = message or DEFAULT_WINDOWS_PRIVATE_MESSAGE
-        if path is None:
-            raise ValueError("Windows private file validation requires the file path")
-        st = os.lstat(path)
-        if is_reparse_or_symlink(st) or not stat.S_ISREG(st.st_mode):
-            raise error_cls(msg)
-        info = _win_file_info_for_fd(fd)
-        if info.dwFileAttributes & (_FILE_ATTRIBUTE_REPARSE_POINT | _FILE_ATTRIBUTE_DIRECTORY):
-            raise error_cls(msg)
-        if require_single_link and info.nNumberOfLinks != 1:
-            raise error_cls(msg)
-        fd_st = os.fstat(fd)
-        if (st.st_dev, st.st_ino) != (fd_st.st_dev, fd_st.st_ino):
-            raise error_cls(msg)
-        if not _win_is_private_acl(path):
-            raise error_cls(msg)
+        _check_private_file_windows(fd, path, error_cls, message, require_single_link)
         return
-    msg = message or DEFAULT_PRIVATE_MESSAGE
-    current = os.fstat(fd)
-    if (
-        current.st_uid != os.geteuid()
-        or not stat.S_ISREG(current.st_mode)
-        or stat.S_IMODE(current.st_mode) != 0o600
-        or (require_single_link and current.st_nlink != 1)
-    ):
-        raise error_cls(msg)
+    _check_private_file_posix(fd, error_cls, message, require_single_link)
 
 
 def check_private_file_path(path, *, error_cls=PrivateStorageError, message=None):
@@ -723,58 +731,64 @@ def is_private_regular_entry(handle, name, current_stat, *, require_single_link=
     return current_stat.st_uid == os.geteuid() and stat.S_IMODE(current_stat.st_mode) == 0o600
 
 
-def open_directory(path, create=False, require_private=True, *, error_cls=PrivateStorageError):
-    """Walk every component without following symlinks or NTFS reparse points."""
-    normalized = normalize_darwin_system_alias(path)
-    if IS_WINDOWS:
-        anchor = Path(normalized.anchor)
-        current = anchor
-        for component in normalized.parts[1:]:
-            current = current / component
-            try:
-                info = os.lstat(current)
-            except FileNotFoundError:
-                if not create:
-                    raise
-                try:
-                    os.mkdir(current)
-                except FileExistsError:
-                    pass
-                else:
-                    set_private_permissions(current, is_dir=True)
-                info = os.lstat(current)
-            if is_reparse_or_symlink(info):
-                raise OSError(
-                    errno.ELOOP,
-                    "Symbolic links and NTFS reparse points are not allowed",
-                    str(current),
-                )
-            if not stat.S_ISDIR(info.st_mode):
-                raise NotADirectoryError(errno.ENOTDIR, "Not a directory", str(current))
-        win_handle, win_identity = _win_open_dir_handle(current)
-        handle = DirectoryHandle(current, win_handle=win_handle, win_identity=win_identity)
-        try:
-            if require_private:
-                check_private_dir(handle, error_cls=error_cls)
-            return handle
-        except BaseException:
-            handle.close()
-            raise
+def _validate_windows_dir_stat(path, info):
+    if is_reparse_or_symlink(info):
+        raise OSError(errno.ELOOP, _SYMLINK_ERROR_MESSAGE, str(path))
+    if not stat.S_ISDIR(info.st_mode):
+        raise NotADirectoryError(errno.ENOTDIR, _NOT_A_DIRECTORY_MESSAGE, str(path))
 
+
+def _ensure_windows_dir_component(current, create):
+    try:
+        info = os.lstat(current)
+    except FileNotFoundError:
+        if not create:
+            raise
+        try:
+            os.mkdir(current)
+        except FileExistsError:
+            pass
+        else:
+            set_private_permissions(current, is_dir=True)
+        info = os.lstat(current)
+    _validate_windows_dir_stat(current, info)
+
+
+def _open_directory_windows(normalized, create, require_private, error_cls):
+    current = Path(normalized.anchor)
+    for component in normalized.parts[1:]:
+        current = current / component
+        _ensure_windows_dir_component(current, create)
+    win_handle, win_identity = _win_open_dir_handle(current)
+    handle = DirectoryHandle(current, win_handle=win_handle, win_identity=win_identity)
+    try:
+        if require_private:
+            check_private_dir(handle, error_cls=error_cls)
+        return handle
+    except BaseException:
+        handle.close()
+        raise
+
+
+def _open_posix_dir_component(fd, component, create):
+    try:
+        return os.open(component, DIRECTORY_FLAGS, dir_fd=fd)
+    except FileNotFoundError:
+        if not create:
+            raise
+        try:
+            os.mkdir(component, 0o700, dir_fd=fd)
+            os.fsync(fd)
+        except FileExistsError:
+            pass
+        return os.open(component, DIRECTORY_FLAGS, dir_fd=fd)
+
+
+def _open_directory_posix(normalized, create, require_private, error_cls):
     fd = os.open("/", DIRECTORY_FLAGS)
     try:
         for component in normalized.parts[1:]:
-            try:
-                child = os.open(component, DIRECTORY_FLAGS, dir_fd=fd)
-            except FileNotFoundError:
-                if not create:
-                    raise
-                try:
-                    os.mkdir(component, 0o700, dir_fd=fd)
-                    os.fsync(fd)
-                except FileExistsError:
-                    pass
-                child = os.open(component, DIRECTORY_FLAGS, dir_fd=fd)
+            child = _open_posix_dir_component(fd, component, create)
             os.close(fd)
             fd = child
         handle = DirectoryHandle(normalized, fd=fd)
@@ -788,6 +802,14 @@ def open_directory(path, create=False, require_private=True, *, error_cls=Privat
     except BaseException:
         handle.close()
         raise
+
+
+def open_directory(path, create=False, require_private=True, *, error_cls=PrivateStorageError):
+    """Walk every component without following symlinks or NTFS reparse points."""
+    normalized = normalize_darwin_system_alias(path)
+    if IS_WINDOWS:
+        return _open_directory_windows(normalized, create, require_private, error_cls)
+    return _open_directory_posix(normalized, create, require_private, error_cls)
 
 
 def open_relative_directory(
@@ -806,15 +828,7 @@ def open_relative_directory(
         if create:
             os.mkdir(child_path)
             set_private_permissions(child_path, is_dir=True)
-        info = os.lstat(child_path)
-        if is_reparse_or_symlink(info):
-            raise OSError(
-                errno.ELOOP,
-                "Symbolic links and NTFS reparse points are not allowed",
-                str(child_path),
-            )
-        if not stat.S_ISDIR(info.st_mode):
-            raise NotADirectoryError(errno.ENOTDIR, "Not a directory", str(child_path))
+        _validate_windows_dir_stat(child_path, os.lstat(child_path))
         win_handle, win_identity = _win_open_dir_handle(child_path)
         handle = DirectoryHandle(child_path, win_handle=win_handle, win_identity=win_identity)
         try:
@@ -842,36 +856,27 @@ def open_relative_directory(
         raise
 
 
-def open_output_parent_nofollow(parent, label, error_cls):
-    """Open an existing output parent directory without following symlinks or reparse points."""
-    parent = Path(parent)
-    if ".." in parent.parts:
-        raise error_cls(f"{label} --output must not contain parent-directory traversal ('..')")
-    if parent.is_absolute():
-        try:
-            return open_directory(parent, create=False, require_private=False)
-        except OSError:
-            raise error_cls(
-                f"{label} output parent directory is not an accessible non-symlink directory"
-            ) from None
-    if IS_WINDOWS:
-        try:
-            current = Path.cwd()
-            for component in parent.parts:
-                if component == ".":
-                    continue
-                safe_part = _validate_entry_name(component)
-                current = current / safe_part
-                info = os.lstat(current)
-                if is_reparse_or_symlink(info) or not stat.S_ISDIR(info.st_mode):
-                    raise OSError("Invalid relative directory component")
-            win_handle, win_identity = _win_open_dir_handle(current)
-            return DirectoryHandle(current, win_handle=win_handle, win_identity=win_identity)
-        except (OSError, ValueError):
-            raise error_cls(
-                f"{label} output parent directory is not an accessible non-symlink directory"
-            ) from None
+def _output_parent_error(label, error_cls):
+    return error_cls(f"{label} output parent directory is not an accessible non-symlink directory")
 
+
+def _open_output_parent_windows(parent, label, error_cls):
+    try:
+        current = Path.cwd()
+        for component in parent.parts:
+            if component == ".":
+                continue
+            current = current / _validate_entry_name(component)
+            info = os.lstat(current)
+            if is_reparse_or_symlink(info) or not stat.S_ISDIR(info.st_mode):
+                raise OSError("Invalid relative directory component")
+        win_handle, win_identity = _win_open_dir_handle(current)
+        return DirectoryHandle(current, win_handle=win_handle, win_identity=win_identity)
+    except (OSError, ValueError):
+        raise _output_parent_error(label, error_cls) from None
+
+
+def _open_output_parent_posix(parent, label, error_cls):
     fd = os.open(".", DIRECTORY_FLAGS)
     current = Path.cwd()
     try:
@@ -888,9 +893,22 @@ def open_output_parent_nofollow(parent, label, error_cls):
         return DirectoryHandle(current, fd=fd)
     except OSError:
         os.close(fd)
-        raise error_cls(
-            f"{label} output parent directory is not an accessible non-symlink directory"
-        ) from None
+        raise _output_parent_error(label, error_cls) from None
+
+
+def open_output_parent_nofollow(parent, label, error_cls):
+    """Open an existing output parent directory without following symlinks or reparse points."""
+    parent = Path(parent)
+    if ".." in parent.parts:
+        raise error_cls(f"{label} --output must not contain parent-directory traversal ('..')")
+    if parent.is_absolute():
+        try:
+            return open_directory(parent, create=False, require_private=False)
+        except OSError:
+            raise _output_parent_error(label, error_cls) from None
+    if IS_WINDOWS:
+        return _open_output_parent_windows(parent, label, error_cls)
+    return _open_output_parent_posix(parent, label, error_cls)
 
 
 def stat_entry(handle, name):
@@ -900,6 +918,26 @@ def stat_entry(handle, name):
     if IS_WINDOWS:
         return os.lstat(handle.path / safe)
     return os.stat(safe, dir_fd=handle.fileno(), follow_symlinks=False)
+
+
+def _open_file_read_windows(file_path, require_private, error_cls, message):
+    st = os.lstat(file_path)
+    if is_reparse_or_symlink(st):
+        raise OSError(errno.ELOOP, _SYMLINK_ERROR_MESSAGE, str(file_path))
+    if not stat.S_ISREG(st.st_mode):
+        raise error_cls(message or DEFAULT_WINDOWS_PRIVATE_MESSAGE)
+    fd = os.open(file_path, os.O_RDONLY | O_BINARY | O_CLOEXEC)
+    try:
+        if require_private:
+            check_private_file(fd, path=file_path, error_cls=error_cls, message=message)
+        else:
+            info = _win_file_info_for_fd(fd)
+            if info.dwFileAttributes & (_FILE_ATTRIBUTE_REPARSE_POINT | _FILE_ATTRIBUTE_DIRECTORY):
+                raise OSError(errno.ELOOP, "Invalid file target", str(file_path))
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def open_file_read(
@@ -914,28 +952,7 @@ def open_file_read(
     handle = _as_handle(handle)
     safe = _validate_entry_name(name)
     if IS_WINDOWS:
-        file_path = handle.path / safe
-        st = os.lstat(file_path)
-        if is_reparse_or_symlink(st):
-            raise OSError(
-                errno.ELOOP,
-                "Symbolic links and NTFS reparse points are not allowed",
-                str(file_path),
-            )
-        if not stat.S_ISREG(st.st_mode):
-            raise error_cls(message or DEFAULT_WINDOWS_PRIVATE_MESSAGE)
-        fd = os.open(file_path, os.O_RDONLY | O_BINARY | O_CLOEXEC)
-        try:
-            if require_private:
-                check_private_file(fd, path=file_path, error_cls=error_cls, message=message)
-            else:
-                info = _win_file_info_for_fd(fd)
-                if info.dwFileAttributes & (_FILE_ATTRIBUTE_REPARSE_POINT | _FILE_ATTRIBUTE_DIRECTORY):
-                    raise OSError(errno.ELOOP, "Invalid file target", str(file_path))
-            return fd
-        except BaseException:
-            os.close(fd)
-            raise
+        return _open_file_read_windows(handle.path / safe, require_private, error_cls, message)
 
     fd = os.open(safe, os.O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, dir_fd=handle.fileno())
     try:
@@ -962,6 +979,22 @@ def read_json_file(handle, name, *, max_bytes=1024 * 1024, require_private=True,
             os.close(file_fd)
 
 
+def _create_private_file_windows(file_path, flags, private):
+    fd = os.open(file_path, flags, 0o600)
+    if not private:
+        return fd
+    try:
+        set_private_permissions(file_path, is_dir=False)
+    except BaseException:
+        os.close(fd)
+        try:
+            os.unlink(file_path)
+        except OSError:
+            pass
+        raise
+    return fd
+
+
 def create_private_file(handle, name, *, binary=False, read_write=False, private=True):
     """Exclusively create a new regular file in handle with private permissions and O_BINARY."""
     handle = _as_handle(handle)
@@ -969,19 +1002,7 @@ def create_private_file(handle, name, *, binary=False, read_write=False, private
     access = os.O_RDWR if read_write else os.O_WRONLY
     flags = access | os.O_CREAT | os.O_EXCL | O_NOFOLLOW | O_CLOEXEC | (O_BINARY if (binary or IS_WINDOWS) else 0)
     if IS_WINDOWS:
-        file_path = handle.path / safe
-        fd = os.open(file_path, flags, 0o600)
-        if private:
-            try:
-                set_private_permissions(file_path, is_dir=False)
-            except BaseException:
-                os.close(fd)
-                try:
-                    os.unlink(file_path)
-                except OSError:
-                    pass
-                raise
-        return fd
+        return _create_private_file_windows(handle.path / safe, flags, private)
     fd = os.open(safe, flags, 0o600, dir_fd=handle.fileno())
     if private:
         try:
@@ -1192,14 +1213,108 @@ def write_binary_atomic(
 def _open_existing_win_lock_fd(lock_path, error_cls, private_message):
     st = os.lstat(lock_path)
     if is_reparse_or_symlink(st):
-        raise OSError(
-            errno.ELOOP,
-            "Refusing to follow symlink or reparse point",
-            str(lock_path),
-        )
+        raise OSError(errno.ELOOP, _SYMLINK_ERROR_MESSAGE, str(lock_path))
     if not stat.S_ISREG(st.st_mode):
         raise error_cls(private_message or DEFAULT_WINDOWS_PRIVATE_MESSAGE)
     return os.open(lock_path, os.O_RDWR | O_BINARY | O_CLOEXEC)
+
+
+def _open_lock_fd_windows(
+    lock_path,
+    *,
+    create,
+    require_private,
+    require_single_link,
+    error_cls,
+    private_message,
+):
+    if create:
+        try:
+            lock_fd = os.open(
+                lock_path,
+                os.O_RDWR | os.O_CREAT | os.O_EXCL | O_BINARY | O_CLOEXEC,
+                0o600,
+            )
+        except FileExistsError:
+            lock_fd = _open_existing_win_lock_fd(lock_path, error_cls, private_message)
+        else:
+            try:
+                set_private_permissions(lock_path, is_dir=False)
+            except BaseException:
+                os.close(lock_fd)
+                raise
+    else:
+        lock_fd = _open_existing_win_lock_fd(lock_path, error_cls, private_message)
+    if require_private:
+        try:
+            check_private_file(
+                lock_fd,
+                path=lock_path,
+                error_cls=error_cls,
+                message=private_message,
+                require_single_link=require_single_link,
+            )
+        except BaseException:
+            os.close(lock_fd)
+            raise
+    return lock_fd
+
+
+def _open_lock_fd_posix(
+    handle,
+    safe,
+    *,
+    create,
+    require_private,
+    require_single_link,
+    error_cls,
+    private_message,
+):
+    flags = os.O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | (os.O_CREAT if create else 0)
+    lock_fd = os.open(safe, flags, 0o600, dir_fd=handle.fileno())
+    if require_private:
+        try:
+            check_private_file(
+                lock_fd,
+                error_cls=error_cls,
+                message=private_message,
+                require_single_link=require_single_link,
+            )
+        except BaseException:
+            os.close(lock_fd)
+            raise
+    return lock_fd
+
+
+def _lock_fd_once(lock_fd, exclusive):
+    if IS_WINDOWS:
+        _win_lock_fd(lock_fd, exclusive=exclusive)
+        return
+    mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+    fcntl.flock(lock_fd, mode | fcntl.LOCK_NB)
+
+
+def _lock_fd_with_timeout(lock_fd, exclusive, timeout, busy_error):
+    end = time.monotonic() + max(0.0, timeout)
+    while True:
+        try:
+            _lock_fd_once(lock_fd, exclusive)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                if busy_error is not None:
+                    raise busy_error from None
+                raise
+            time.sleep(min(0.02, max(0.0, end - time.monotonic())))
+
+
+def _release_lock_fd(lock_fd, locked):
+    if IS_WINDOWS and locked:
+        try:
+            _win_unlock_fd(lock_fd)
+        except OSError:
+            pass
+    os.close(lock_fd)
 
 
 @contextmanager
@@ -1219,67 +1334,29 @@ def acquire_file_lock(
     """Acquire a non-blocking shared or exclusive OS file lock inside handle."""
     handle = _as_handle(handle)
     safe = _validate_entry_name(name)
-    lock_fd = None
+    if IS_WINDOWS:
+        lock_fd = _open_lock_fd_windows(
+            handle.path / safe,
+            create=create,
+            require_private=require_private,
+            require_single_link=require_single_link,
+            error_cls=error_cls,
+            private_message=private_message,
+        )
+    else:
+        lock_fd = _open_lock_fd_posix(
+            handle,
+            safe,
+            create=create,
+            require_private=require_private,
+            require_single_link=require_single_link,
+            error_cls=error_cls,
+            private_message=private_message,
+        )
     locked = False
     try:
-        if IS_WINDOWS:
-            lock_path = handle.path / safe
-            if create:
-                try:
-                    lock_fd = os.open(
-                        lock_path,
-                        os.O_RDWR | os.O_CREAT | os.O_EXCL | O_BINARY | O_CLOEXEC,
-                        0o600,
-                    )
-                except FileExistsError:
-                    lock_fd = _open_existing_win_lock_fd(lock_path, error_cls, private_message)
-                else:
-                    set_private_permissions(lock_path, is_dir=False)
-            else:
-                lock_fd = _open_existing_win_lock_fd(lock_path, error_cls, private_message)
-            if require_private:
-                check_private_file(
-                    lock_fd,
-                    path=lock_path,
-                    error_cls=error_cls,
-                    message=private_message,
-                    require_single_link=require_single_link,
-                )
-        else:
-            flags = os.O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
-            if create:
-                flags |= os.O_CREAT
-            lock_fd = os.open(safe, flags, 0o600, dir_fd=handle.fileno())
-            if require_private:
-                check_private_file(
-                    lock_fd,
-                    error_cls=error_cls,
-                    message=private_message,
-                    require_single_link=require_single_link,
-                )
-
-        end = time.monotonic() + max(0.0, timeout)
-        while True:
-            try:
-                if IS_WINDOWS:
-                    _win_lock_fd(lock_fd, exclusive=exclusive)
-                else:
-                    mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-                    fcntl.flock(lock_fd, mode | fcntl.LOCK_NB)
-                locked = True
-                break
-            except BlockingIOError:
-                if time.monotonic() >= end:
-                    if busy_error is not None:
-                        raise busy_error from None
-                    raise
-                time.sleep(min(0.02, max(0.0, end - time.monotonic())))
+        _lock_fd_with_timeout(lock_fd, exclusive, timeout, busy_error)
+        locked = True
         yield lock_fd
     finally:
-        if lock_fd is not None:
-            if IS_WINDOWS and locked:
-                try:
-                    _win_unlock_fd(lock_fd)
-                except OSError:
-                    pass
-            os.close(lock_fd)
+        _release_lock_fd(lock_fd, locked)

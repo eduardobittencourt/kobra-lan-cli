@@ -151,6 +151,7 @@ class FilesystemAbstractionTests(unittest.TestCase):
                 with self.assertRaises(BlockingIOError):
                     with fs.acquire_file_lock(handle, ".test.lock", exclusive=True, create=True, timeout=0.0):
                         pass
+                busy = RuntimeError("busy")
                 with self.assertRaises(RuntimeError):
                     with fs.acquire_file_lock(
                         handle,
@@ -158,7 +159,7 @@ class FilesystemAbstractionTests(unittest.TestCase):
                         exclusive=False,
                         create=False,
                         timeout=0.0,
-                        busy_error=RuntimeError("busy"),
+                        busy_error=busy,
                     ):
                         pass
 
@@ -217,6 +218,7 @@ class FilesystemAbstractionTests(unittest.TestCase):
             )
             self.assertEqual((out_dir / "preview.png").read_bytes(), payload)
 
+            exists_err = FileExistsError("exists")
             with self.assertRaises(FileExistsError):
                 fs.write_binary_atomic(
                     handle,
@@ -224,7 +226,7 @@ class FilesystemAbstractionTests(unittest.TestCase):
                     b"other",
                     overwrite=False,
                     suffix=".png",
-                    exists_error=FileExistsError("exists"),
+                    exists_error=exists_err,
                 )
             self.assertEqual((out_dir / "preview.png").read_bytes(), payload)
 
