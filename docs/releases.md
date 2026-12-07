@@ -277,9 +277,10 @@ python3 scripts/accept_binary.py build/binary/kobra-lan-cli_<VERSION>_<target>.t
 ```
 
 On Intel macOS (`macos_x86_64`), upstream `cryptography>=49` no longer ships
-prebuilt macOS `x86_64` wheels, so omit `--no-build` and compile the
-hash-verified locked `cryptography` sdist against Homebrew OpenSSL 3 with
-static linking (matching CI):
+prebuilt macOS `x86_64` wheels, so building the hash-verified locked
+`cryptography` sdist locally requires Xcode Command Line Tools (C compiler),
+a Rust toolchain (`rustc` / `cargo`), and Homebrew `openssl@3`; omit
+`--no-build` and link statically against OpenSSL 3 (matching CI):
 
 ```sh
 OPENSSL_DIR="$(brew --prefix openssl@3)" OPENSSL_STATIC=1 \
