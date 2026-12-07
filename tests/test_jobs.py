@@ -3,7 +3,6 @@ from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
-import os
 from pathlib import Path
 import stat
 import tempfile
@@ -16,7 +15,10 @@ from kobra_lan.config import ProtocolError
 from kobra_lan.jobs import COVERAGE, job_info, list_jobs
 from kobra_lan.profiles import ProfileLocalError, Registry
 from kobra_lan.start import attempt_id, review_digest
+from kobra_lan import fs
 from kobra_lan.upload import atomic_json
+from _fs_helpers import (create_dir_link, create_file_symlink_or_none, is_dir_link,
+                         make_private_dir, remove_dir_link, restore_private, set_permissive, set_private, write_private_text)
 from kobra_lan.watch import persist_observation
 from test_client import config
 from test_profiles import fixture
@@ -82,9 +84,7 @@ class JobsStoreTests(unittest.TestCase):
         self.device16 = self.device_digest[:16]
 
     def _private_dir(self, path):
-        path.mkdir(parents=True, mode=0o700, exist_ok=True)
-        path.chmod(0o700)
-        return path
+        return make_private_dir(path)
 
     def _write_upload(self, file_sha256, filename="test.gcode", status="uploaded_verified_by_listing_and_metadata",
                       timestamp=1700000000):
@@ -415,16 +415,12 @@ class JobsStoreTests(unittest.TestCase):
 
         # 7. Corrupt unreadable pair
         corrupt_key = "7" * 64
-        (starts_dir / f"{corrupt_key}.attempt").write_text("{broken")
-        (starts_dir / f"{corrupt_key}.attempt").chmod(0o600)
-        (starts_dir / f"{corrupt_key}.json").write_text("not json")
-        (starts_dir / f"{corrupt_key}.json").chmod(0o600)
+        write_private_text(starts_dir / f"{corrupt_key}.attempt", "{broken")
+        write_private_text(starts_dir / f"{corrupt_key}.json", "not json")
 
         # Stray lock/tmp files must be ignored
-        (starts_dir / ".device.lock").write_text("")
-        (starts_dir / ".device.lock").chmod(0o600)
-        (starts_dir / f"{corrupt_key}.json.1234.tmp").write_text("{")
-        (starts_dir / f"{corrupt_key}.json.1234.tmp").chmod(0o600)
+        write_private_text(starts_dir / ".device.lock", "")
+        write_private_text(starts_dir / f"{corrupt_key}.json.1234.tmp", "{")
 
         before = self._snapshot()
         listed = list_jobs(self.cfg, self.state_dir)
@@ -474,9 +470,7 @@ class JobsStoreTests(unittest.TestCase):
         self._write_upload(blocked_sha, filename="blocked.gcode")
         blocked_root, _, _ = self._write_start(blocked_sha, filename="blocked.gcode", timestamp=1700000100)
         succ_key = attempt_id(self.device_digest, blocked_sha, blocked_root)
-        corrupt_succ = starts_dir / f"{succ_key}.attempt"
-        corrupt_succ.write_text("{corrupt")
-        corrupt_succ.chmod(0o600)
+        write_private_text(starts_dir / f"{succ_key}.attempt", "{corrupt")
 
         free_sha = "b" * 64
         self._write_upload(free_sha, filename="free.gcode")
@@ -575,9 +569,7 @@ class JobsStoreTests(unittest.TestCase):
         self.assertIsNotNone(obs_other)
         # Malformed observation file alongside valid ones
         obs_bad = "obs-" + "f" * 32
-        bad_path = obs_dir / f"{obs_bad}.json"
-        bad_path.write_text("{corrupt")
-        bad_path.chmod(0o600)
+        write_private_text(obs_dir / f"{obs_bad}.json", "{corrupt")
 
         # All records
         all_jobs = list_jobs(self.cfg, self.state_dir)
@@ -683,52 +675,55 @@ class JobsStoreTests(unittest.TestCase):
         self._write_upload(valid_sha, filename="ok.gcode")
         valid_id, _, _ = self._write_start(valid_sha, filename="ok.gcode", timestamp=1700000100)
 
-        # Non-private (0644) and symlinked individual files inside valid 0700 dirs degrade to incomplete
+        # Non-private and symlinked individual files inside valid private dirs degrade to incomplete
         bad_mode_sha = "2" * 64
         bad_mode_id, _, bad_receipt = self._write_start(bad_mode_sha, filename="badmode.gcode", timestamp=1700000200)
-        bad_receipt.chmod(0o644)
+        set_permissive(bad_receipt, is_dir=False)
+        self.addCleanup(restore_private, bad_receipt, is_dir=False)
 
-        decoy = self.root / "decoy.json"
-        decoy.write_text('{"secret":"never_read"}')
-        decoy.chmod(0o600)
+        decoy = write_private_text(self.root / "decoy.json", '{"secret":"never_read"}')
         sym_obs = "obs-" + "a" * 32
-        os.symlink(decoy, obs_dir / f"{sym_obs}.json")
+        sym_created = create_file_symlink_or_none(obs_dir / f"{sym_obs}.json", decoy)
 
         # Oversized observation file (> 1 MiB) degrades to incomplete
         big_obs = "obs-" + "b" * 32
-        big_path = obs_dir / f"{big_obs}.json"
-        big_path.write_text("{" + " " * (1024 * 1024 + 10) + "}")
-        big_path.chmod(0o600)
+        write_private_text(obs_dir / f"{big_obs}.json", "{" + " " * (1024 * 1024 + 10) + "}")
 
         listed = list_jobs(self.cfg, self.state_dir)
         by_id = {item["record_id"]: item for item in listed["jobs"]}
         self.assertEqual(by_id[valid_id]["completeness"], "complete")
         self.assertEqual(by_id[bad_mode_id]["completeness"], "incomplete")
         self.assertIn("unreadable_receipt", by_id[bad_mode_id]["issues"])
-        self.assertEqual(stat.S_IMODE(bad_receipt.stat().st_mode), 0o644)
-        self.assertEqual(by_id[sym_obs]["completeness"], "incomplete")
-        self.assertEqual(by_id[sym_obs]["issues"], ["unreadable_observation"])
+        if not fs.IS_WINDOWS:
+            self.assertEqual(stat.S_IMODE(bad_receipt.stat().st_mode), 0o644)
+        if sym_created:
+            self.assertEqual(by_id[sym_obs]["completeness"], "incomplete")
+            self.assertEqual(by_id[sym_obs]["issues"], ["unreadable_observation"])
         self.assertEqual(by_id[big_obs]["completeness"], "incomplete")
         self.assertEqual(by_id[big_obs]["issues"], ["unreadable_observation"])
 
-        # Permissive (0755) device directories fail with ProfileLocalError without changing modes
+        # Permissive device directories fail with ProfileLocalError without changing modes
         for directory in (starts_dir, obs_dir, self.state_dir / self.device16):
             with self.subTest(permissive=directory):
-                directory.chmod(0o755)
-                with self.assertRaises(ProfileLocalError):
-                    list_jobs(self.cfg, self.state_dir)
-                self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o755)
-                directory.chmod(0o700)
+                set_permissive(directory, is_dir=True)
+                try:
+                    with self.assertRaises(ProfileLocalError):
+                        list_jobs(self.cfg, self.state_dir)
+                    if not fs.IS_WINDOWS:
+                        self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o755)
+                finally:
+                    set_private(directory, is_dir=True)
 
-        # Symlinked device directory fails with ProfileLocalError without following symlink
+        # Symlinked/junctioned device directory fails with ProfileLocalError without following link
         real_starts = self.root / "real_starts"
         starts_dir.rename(real_starts)
-        os.symlink(real_starts, starts_dir)
+        create_dir_link(starts_dir, real_starts)
+        self.addCleanup(remove_dir_link, starts_dir)
         with self.assertRaises(ProfileLocalError):
             list_jobs(self.cfg, self.state_dir)
         with self.assertRaises(ProfileLocalError):
             job_info(self.cfg, self.state_dir, valid_id)
-        self.assertTrue(starts_dir.is_symlink())
+        self.assertTrue(is_dir_link(starts_dir))
 
     def test_cross_profile_consistency_and_sanitization(self):
         def walk_strings(value):
@@ -902,13 +897,14 @@ class JobsCliTests(unittest.TestCase):
 
         # Permissive device directory exits 3 with operation_failed.
         obs_dir = self.state_dir / "observations" / digest[:16]
-        obs_dir.chmod(0o755)
+        set_permissive(obs_dir, is_dir=True)
         try:
             rendered = self.invoke(["--json", "--state-dir", str(self.state_dir), "jobs", "list"], 3)
             self.assertEqual(json.loads(rendered)["error"]["code"], "operation_failed")
-            self.assertEqual(stat.S_IMODE(obs_dir.stat().st_mode), 0o755)
+            if not fs.IS_WINDOWS:
+                self.assertEqual(stat.S_IMODE(obs_dir.stat().st_mode), 0o755)
         finally:
-            obs_dir.chmod(0o700)
+            set_private(obs_dir, is_dir=True)
 
     def test_observation_diagnostics_valid_legacy_and_malformed_preserve_files(self):
         digest = hashlib.sha256(b"SyntheticDefault").hexdigest()

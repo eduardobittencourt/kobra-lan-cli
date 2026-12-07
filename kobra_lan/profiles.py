@@ -1,16 +1,19 @@
 """Private local profile registry; no device access or operational state writes."""
 from contextlib import contextmanager
-import fcntl
 import json
 import os
 from pathlib import Path
 import re
-import stat
 import sys
-import time
 import uuid
 
+from . import fs
 from .config import Config, ProtocolError
+from .fs import (
+    DARWIN_SYSTEM_ROOT_ALIASES,
+    DIRECTORY_FLAGS,
+    normalize_darwin_system_alias,
+)
 from .qualification import (
     QUALIFICATION_TIER_QUALIFIED,
     is_qualified_profile_firmware,
@@ -21,8 +24,21 @@ CONFIG_FILE = 'config.json'
 REGISTRY_FILE = 'profiles.json'
 UNKNOWN_PROFILE = 'Unknown profile; run printer list'
 
-DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-DARWIN_SYSTEM_ROOT_ALIASES = frozenset(('var', 'tmp'))
+__all__ = [
+    'CONFIG_FILE',
+    'DARWIN_SYSTEM_ROOT_ALIASES',
+    'DIRECTORY_FLAGS',
+    'ProfileLocalError',
+    'ProfileSelectionError',
+    'REGISTRY_FILE',
+    'Registry',
+    'UNKNOWN_PROFILE',
+    'normalize_darwin_system_alias',
+    'open_directory',
+    'private',
+    'read_json',
+    'validate_name',
+]
 
 
 class ProfileSelectionError(ProtocolError):
@@ -42,81 +58,44 @@ def validate_name(name):
     return name
 
 
-def private(fd, directory=False):
-    current = os.fstat(fd)
-    kind = stat.S_ISDIR if directory else stat.S_ISREG
-    mode = 0o700 if directory else 0o600
-    if current.st_uid != os.geteuid() or not kind(current.st_mode) or stat.S_IMODE(current.st_mode) != mode:
-        raise ProfileLocalError('Managed storage must be user-owned with directories 0700 and files 0600')
-
-
-def normalize_darwin_system_alias(path):
-    """Canonicalize only verified root-owned macOS /var and /tmp system aliases."""
-    normalized = Path(os.path.abspath(path))
-    if sys.platform != 'darwin':
-        return normalized
-    parts = normalized.parts
-    if len(parts) < 2 or parts[1] not in DARWIN_SYSTEM_ROOT_ALIASES:
-        return normalized
-    alias = parts[1]
-    alias_path = os.path.join('/', alias)
-    try:
-        info = os.lstat(alias_path)
-    except OSError:
-        return normalized
-    if not stat.S_ISLNK(info.st_mode) or info.st_uid != 0:
-        return normalized
-    try:
-        target = os.readlink(alias_path)
-    except OSError:
-        return normalized
-    expected = (os.path.join('private', alias), os.path.join('/', 'private', alias))
-    if target not in expected:
-        return normalized
-    return Path('/', 'private', alias, *parts[2:])
+def private(handle_or_fd, directory=False):
+    if directory:
+        fs.check_private_dir(handle_or_fd, error_cls=ProfileLocalError)
+    else:
+        fs.check_private_file(handle_or_fd, error_cls=ProfileLocalError)
 
 
 def open_directory(path, create=False, require_private=True):
-    """Walk every component via directory descriptors, never following symlinks."""
-    path = normalize_darwin_system_alias(path)
-    fd = os.open('/', DIRECTORY_FLAGS)
-    try:
-        for component in path.parts[1:]:
-            try:
-                child = os.open(component, DIRECTORY_FLAGS, dir_fd=fd)
-            except FileNotFoundError:
-                if not create:
-                    raise
-                try:
-                    os.mkdir(component, 0o700, dir_fd=fd)
-                    os.fsync(fd)
-                except FileExistsError:
-                    pass
-                child = os.open(component, DIRECTORY_FLAGS, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        if require_private:
-            private(fd, directory=True)
-        return fd
-    except BaseException:
-        os.close(fd)
-        raise
+    """Walk every component without following symlinks or NTFS reparse points."""
+    return fs.open_directory(path, create=create, require_private=require_private, error_cls=ProfileLocalError)
 
 
-def read_json(fd, name):
-    file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-    try:
-        private(file_fd)
-        with os.fdopen(file_fd, 'r') as stream:
-            file_fd = None
-            # Avoid unbounded reads of corrupt local files.
-            raw = stream.read(1024 * 1024 + 1)
-            if len(raw) > 1024 * 1024:
-                raise ValueError
-            return json.loads(raw)
-    finally:
-        if file_fd is not None:
-            os.close(file_fd)
+def read_json(handle, name):
+    return fs.read_json_file(handle, name, error_cls=ProfileLocalError)
+
+
+_CASE_INSENSITIVE = fs.IS_WINDOWS
+
+
+def _relative_parts_under(path, candidate):
+    """Return relative parts of path under candidate, case-normalized on Windows."""
+    if _CASE_INSENSITIVE:
+        norm_path = Path(os.path.normcase(os.path.abspath(str(path))))
+        norm_candidate = Path(os.path.normcase(os.path.abspath(str(candidate))))
+        if not norm_path.is_relative_to(norm_candidate):
+            return None
+        return norm_path.relative_to(norm_candidate).parts
+    if not path.is_relative_to(candidate):
+        return None
+    return path.relative_to(candidate).parts
+
+
+def _owned_rel_path(root, relative):
+    return root / Path(*relative.split('/'))
+
+
+def _norm_ref(path_str):
+    return os.path.normcase(path_str) if _CASE_INSENSITIVE else path_str
 
 
 class Registry:
@@ -160,20 +139,20 @@ class Registry:
 
     def read(self):
         try:
-            fd = open_directory(self.root, require_private=False)
+            handle = open_directory(self.root, require_private=False)
         except FileNotFoundError:
             return self.empty()
         try:
             try:
-                data = read_json(fd, REGISTRY_FILE)
+                data = read_json(handle, REGISTRY_FILE)
             except FileNotFoundError:
                 return self.empty()
-            private(fd, directory=True)
+            private(handle, directory=True)
             return self._validate_index(data)
         except (ValueError, TypeError, KeyError, ProtocolError):
             raise ProfileLocalError('Profile registry is invalid or has an unknown version; preserve it for local review') from None
         finally:
-            os.close(fd)
+            handle.close()
 
     @staticmethod
     def _owned_name(relative):
@@ -183,75 +162,63 @@ class Registry:
     def lock(self, exclusive=True, create=True, timeout=1.0):
         """Readers do not create metadata; a missing lock means a pristine registry."""
         try:
-            fd = open_directory(self.root, create=create, require_private=create)
+            handle = open_directory(self.root, create=create, require_private=create)
         except FileNotFoundError:
             yield False
             return
-        lock_fd = None
         try:
-            flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
-            if create:
-                flags |= os.O_CREAT
+            lock_ctx = fs.acquire_file_lock(
+                handle,
+                '.profiles.lock',
+                exclusive=exclusive,
+                create=create,
+                timeout=timeout,
+                require_private=True,
+                error_cls=ProfileLocalError,
+                busy_error=ProfileLocalError('Profile storage is busy; wait for the active operation to finish'),
+            )
             try:
-                lock_fd = os.open('.profiles.lock', flags, 0o600, dir_fd=fd)
+                lock_fd = lock_ctx.__enter__()
             except FileNotFoundError:
                 # Every managed writer creates this file before publishing its index.
                 if (self.root / REGISTRY_FILE).exists():
                     raise ProfileLocalError('Managed registry lock is missing; preserve storage for local review') from None
                 yield False
                 return
-            private(fd, directory=True)
-            private(lock_fd)
-            end = time.monotonic() + timeout
-            while True:
-                try:
-                    fcntl.flock(lock_fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if time.monotonic() >= end:
-                        raise ProfileLocalError('Profile storage is busy; wait for the active operation to finish') from None
-                    time.sleep(min(0.02, max(0, end - time.monotonic())))
-            yield True
+            try:
+                private(handle, directory=True)
+                yield True
+            except BaseException as exc:
+                if not lock_ctx.__exit__(type(exc), exc, exc.__traceback__):
+                    raise
+            else:
+                lock_ctx.__exit__(None, None, None)
+            del lock_fd
         finally:
-            if lock_fd is not None:
-                os.close(lock_fd)
-            os.close(fd)
+            handle.close()
 
     def write(self, data):
         """Caller holds exclusive lock; after replace, errors retain the committed index."""
-        fd = open_directory(self.root)
-        temporary = '.profiles-' + uuid.uuid4().hex
-        try:
-            stream_fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
-            with os.fdopen(stream_fd, 'w') as stream:
-                os.fchmod(stream.fileno(), 0o600)
-                json.dump(data, stream, ensure_ascii=True)
-                stream.flush()
-                os.fsync(stream.fileno())
-            # Validate the existing index/destination again; never overwrite unknown formats.
-            self.read()
-            os.replace(temporary, REGISTRY_FILE, src_dir_fd=fd, dst_dir_fd=fd)
-            os.fsync(fd)
-        finally:
-            try:
-                os.unlink(temporary, dir_fd=fd)
-            except FileNotFoundError:
-                pass
-            os.close(fd)
+        with open_directory(self.root) as handle:
+            fs.atomic_write_json(
+                handle,
+                REGISTRY_FILE,
+                data,
+                ensure_ascii=True,
+                temp_name='.profiles-' + uuid.uuid4().hex,
+                before_replace=self.read,
+            )
 
     def reserve(self, name):
         name = validate_name(name)
         if name in self.read()['profiles']:
             raise ProtocolError('Profile already registered; choose a new name')
-        fd = open_directory(self.root / 'profiles', create=True)
-        try:
+        with open_directory(self.root / 'profiles', create=True) as handle:
             try:
-                os.mkdir(name, 0o700, dir_fd=fd)
+                fs.mkdir_entry(handle, name, private=True)
             except FileExistsError:
                 raise ProtocolError('Profile destination exists; inspect locally instead of repeating provisioning') from None
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+            fs.sync_directory(handle)
         return self.path(name)
 
     def load(self, name, data=None):
@@ -260,23 +227,18 @@ class Registry:
         if name not in data['profiles']:
             raise ProfileSelectionError(UNKNOWN_PROFILE)
         path = self.path(name)
-        parent_fd = open_directory(self.root / "profiles")
-        os.close(parent_fd)
-        fd = open_directory(path.parent)
-        try:
-            raw = read_json(fd, path.name)
+        with open_directory(self.root / 'profiles'):
+            pass
+        with open_directory(path.parent) as handle:
+            raw = read_json(handle, path.name)
             cfg = Config(**raw)
             # Validate known files via no-follow descriptors, including PEM paths.
             for filename in (cfg.client_cert, cfg.client_key):
-                parent = open_directory(Path(filename).parent)
-                try:
-                    secret = os.open(Path(filename).name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-                    try:
-                        private(secret)
-                    finally:
-                        os.close(secret)
-                finally:
-                    os.close(parent)
+                with open_directory(Path(filename).parent) as parent:
+                    secret = fs.open_file_read(
+                        parent, Path(filename).name, require_private=True, error_cls=ProfileLocalError
+                    )
+                    os.close(secret)
             # Existing config schema and validation remain authoritative.
             cfg.validate()
             entry = data['profiles'][name]
@@ -285,22 +247,20 @@ class Registry:
                 if cfg.qualification_tier != expected_tier:
                     raise ProtocolError('Profile qualification_tier does not match saved configuration')
             return cfg
-        finally:
-            os.close(fd)
 
     def register(self, name, firmware):
         cfg = self.load_unregistered(name)
         parent = self.path(name).parent
         owned = [CONFIG_FILE]
         for filename in (cfg.client_cert, cfg.client_key):
-            relative = str(Path(filename).relative_to(parent))
+            relative = Path(filename).relative_to(parent).as_posix()
             if not self._owned_name(relative):
                 raise ProfileLocalError('Unrecognized managed pairing material; inspect the complete config locally')
             owned.append(relative)
         # Interrupted pairing finalization can retain this extra hardlink.
-        candidate = str(Path(cfg.client_key).parent.relative_to(parent) / 'candidate.json')
-        if (parent / candidate).exists():
-            owned.append(candidate)
+        candidate_path = Path(cfg.client_key).parent.relative_to(parent) / 'candidate.json'
+        if (parent / candidate_path).exists():
+            owned.append(candidate_path.as_posix())
         data = self.read()
         if name in data['profiles']:
             raise ProtocolError('Profile already registered')
@@ -327,10 +287,13 @@ class Registry:
         path = Path(os.path.abspath(config))
         normalized = normalize_darwin_system_alias(path)
         for candidate in (self.root / 'profiles', (self.root / 'profiles').resolve()):
-            matched = next((p for p in (path, normalized) if p.is_relative_to(candidate)), None)
-            if matched is None:
+            relative = None
+            for target in (path, normalized):
+                relative = _relative_parts_under(target, candidate)
+                if relative is not None:
+                    break
+            if relative is None:
                 continue
-            relative = matched.relative_to(candidate).parts
             if len(relative) != 2 or relative[1] != CONFIG_FILE:
                 raise ProtocolError('Explicit managed configuration must name a complete profile config')
             name = validate_name(relative[0])
@@ -466,7 +429,7 @@ class Registry:
         entry = data['profiles'][name]
         return {'name': name, 'config_path': str(self.path(name)), 'entry': entry,
                 'default': data['default'] == {'name': name},
-                'files': [str(self.path(name).parent / f) for f in entry['owned_files']]}
+                'files': [str(_owned_rel_path(self.path(name).parent, f)) for f in entry['owned_files']]}
 
     @staticmethod
     def _confirm_removal(preview, stdin, stderr):
@@ -519,35 +482,39 @@ class Registry:
             if name == removed:
                 continue
             try:
-                references.add(str(self.path(name).resolve(strict=True)))
+                references.add(_norm_ref(str(self.path(name).resolve(strict=True))))
                 cfg = self.load(name, data)
                 for filename in (cfg.client_cert, cfg.client_key):
-                    references.update((os.path.abspath(filename), str(Path(filename).resolve(strict=True))))
+                    references.update((
+                        _norm_ref(os.path.abspath(filename)),
+                        _norm_ref(str(Path(filename).resolve(strict=True))),
+                    ))
             except (OSError, ValueError, TypeError, KeyError, ProtocolError):
                 uncertain = True
         return references, uncertain
 
     @staticmethod
-    def _exclusive_file(current, path, relative, references, uncertain):
-        return (stat.S_ISREG(current.st_mode) and current.st_uid == os.geteuid()
-                and stat.S_IMODE(current.st_mode) == 0o600 and current.st_nlink == 1
-                and path not in references and (not uncertain or relative == CONFIG_FILE))
+    def _exclusive_file(parent, entry_name, current, path, relative, references, uncertain):
+        return (fs.is_private_regular_entry(parent, entry_name, current, require_single_link=True)
+                and _norm_ref(path) not in references
+                and (not uncertain or relative == CONFIG_FILE))
 
-    def _cleanup_file(self, fd, root, relative, references, uncertain, deleted, preserved):
-        parts = Path(relative).parts
-        parent = fd
-        path = str(root / relative)
+    def _cleanup_file(self, handle, root, relative, references, uncertain, deleted, preserved):
+        parts = tuple(relative.split('/'))
+        parent = handle
+        path = str(_owned_rel_path(root, relative))
         try:
             if len(parts) == 2:
-                parent = os.open(parts[0], DIRECTORY_FLAGS, dir_fd=fd)
-                private(parent, directory=True)
-            current = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
-            if not self._exclusive_file(current, path, relative, references, uncertain):
+                parent = fs.open_relative_directory(
+                    handle, parts[0], create=False, require_private=True, error_cls=ProfileLocalError
+                )
+            current = fs.stat_entry(parent, parts[-1])
+            if not self._exclusive_file(parent, parts[-1], current, path, relative, references, uncertain):
                 preserved.append(path)
                 return False
-            os.unlink(parts[-1], dir_fd=parent)
+            fs.unlink_entry(parent, parts[-1])
             deleted.append(path)
-            os.fsync(parent)
+            fs.sync_directory(parent)
         except FileNotFoundError:
             return False
         except OSError:
@@ -555,31 +522,28 @@ class Registry:
                 preserved.append(path)
             return True
         finally:
-            if parent != fd:
-                os.close(parent)
+            if parent is not handle:
+                parent.close()
         return False
 
     @staticmethod
-    def _cleanup_directories(fd, root, directories, preserved):
+    def _cleanup_directories(handle, root, directories, preserved):
         for directory in directories:
             try:
-                os.rmdir(directory, dir_fd=fd)
+                fs.rmdir_entry(handle, directory)
             except FileNotFoundError:
                 continue
             except OSError:
                 preserved.append(str(root / directory))
-        preserved.extend(str(root / f) for f in os.listdir(fd) if str(root / f) not in preserved)
-        os.fsync(fd)
+        preserved.extend(str(root / f) for f in fs.listdir_entries(handle) if str(root / f) not in preserved)
+        fs.sync_directory(handle)
 
     @staticmethod
     def _cleanup_root(root, preserved):
         try:
-            parent = open_directory(root.parent)
-            try:
-                os.rmdir(root.name, dir_fd=parent)
-                os.fsync(parent)
-            finally:
-                os.close(parent)
+            with open_directory(root.parent) as parent:
+                fs.rmdir_entry(parent, root.name)
+                fs.sync_directory(parent)
         except OSError:
             if root.exists() and str(root) not in preserved:
                 preserved.append(str(root))
@@ -603,21 +567,21 @@ class Registry:
         deleted, preserved = [], []
         errors = False
         try:
-            fd = open_directory(root)
+            handle = open_directory(root)
         except FileNotFoundError:
             return self._cleanup_receipt(name, [], [])
         except OSError:
             return self._cleanup_receipt(name, [], [str(root)], True)
         try:
             for relative in owned_files:
-                failed = self._cleanup_file(fd, root, relative, references, uncertain, deleted, preserved)
+                failed = self._cleanup_file(handle, root, relative, references, uncertain, deleted, preserved)
                 errors |= failed
-            directories = {Path(f).parts[0] for f in owned_files if len(Path(f).parts) == 2}
-            self._cleanup_directories(fd, root, directories, preserved)
+            directories = {f.split('/')[0] for f in owned_files if '/' in f}
+            self._cleanup_directories(handle, root, directories, preserved)
         except OSError:
             preserved.append(str(root))
             errors = True
         finally:
-            os.close(fd)
+            handle.close()
         errors |= self._cleanup_root(root, preserved)
         return self._cleanup_receipt(name, deleted, preserved, errors)

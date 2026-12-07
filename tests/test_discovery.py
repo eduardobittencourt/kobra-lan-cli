@@ -1,6 +1,9 @@
 """Offline unit tests for strictly read-only SSDP LAN printer discovery."""
+import os
+import select
 import socket
 import unittest
+from unittest.mock import patch
 
 from kobra_lan import discovery as d
 
@@ -240,7 +243,10 @@ class DiscoverPrintersTests(unittest.TestCase):
         )
         self.assertTrue(sock.closed)
         self.assertFalse(sock.blocking)
-        self.assertIsNone(sock.bound)
+        if os.name == "nt":
+            self.assertEqual(sock.bound, ("", 0))
+        else:
+            self.assertIsNone(sock.bound)
         self.assertEqual(len(sock.sent), 2)
         expected_payload = d.build_msearch_payload()
         self.assertEqual(sock.sent[0], (expected_payload, ("239.255.255.250", 1900)))
@@ -338,6 +344,31 @@ class DiscoverPrintersTests(unittest.TestCase):
                 monotonic=clock,
             )
         self.assertTrue(sock.closed)
+
+
+    def test_windows_explicit_bind_and_local_udp_socket_setup(self):
+        sock = FakeUDPSocket([])
+        clock = FakeClock([0.0, 1.5])
+        with patch.object(d.os, "name", "nt"):
+            d.discover_printers(
+                timeout=1,
+                socket_factory=lambda *args: sock,
+                select_fn=lambda r, w, x, t: ([], [], []),
+                monotonic=clock,
+            )
+        self.assertEqual(sock.bound, ("", 0))
+        self.assertTrue(sock.closed)
+
+        # Verify a real non-blocking UDP socket with explicit bind + multicast TTL works locally.
+        real = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        try:
+            real.setblocking(False)
+            real.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, d.SSDP_MULTICAST_TTL)
+            real.bind(("127.0.0.1", 0))
+            ready, _, _ = select.select([real], [], [], 0.0)
+            self.assertEqual(ready, [])
+        finally:
+            real.close()
 
 
 if __name__ == "__main__":

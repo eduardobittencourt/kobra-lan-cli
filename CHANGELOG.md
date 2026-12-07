@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- Qualify native Windows (`amd64`, Python `>=3.11`) for offline CI and
+  source/wheel/venv installation without weakening Linux or macOS security
+  invariants or adding third-party runtime dependencies:
+  - Add internal `kobra_lan/fs.py` (added to the Python and Debian packaging
+    `MODULES` allowlist) unifying private directory traversal, ownership and
+    permission checks, non-blocking shared/exclusive OS locking, atomic
+    JSON/binary writes, and no-replace hardlink publication while preserving the
+    existing POSIX (`dir_fd`/`O_NOFOLLOW`/`fcntl.flock`/`0700`/`0600` + Darwin
+    `/var`/`/tmp` alias) path unchanged and implementing native Windows (`win32`)
+    equivalents via stdlib `ctypes` (`TokenUser`/`TokenOwner` protected DACLs
+    via `SetNamedSecurityInfoW`/`GetNamedSecurityInfoW`, symlink and NTFS
+    reparse-point/junction refusal, `LockFileEx`/`UnlockFileEx`, `O_BINARY`, and
+    NTFS `os.link`/`os.replace`).
+  - Migrate `kobra_lan/profiles.py`, `kobra_lan/pairing.py`,
+    `kobra_lan/upload.py`, `kobra_lan/start.py`, `kobra_lan/jobs.py`,
+    `kobra_lan/watch.py`, `kobra_lan/delete_file.py`, `kobra_lan/camera.py`, and
+    `kobra_lan/discovery.py` to cross-platform primitives, storing canonical
+    forward-slash `owned_files` paths (`as_posix()`), case-normalizing explicit
+    managed-config resolution on Windows, preserving exact PNG/JPEG binary
+    output with `O_BINARY`, and binding UDP multicast discovery sockets cleanly
+    for Winsock.
+  - Update `scripts/check_python.py`, `scripts/probe_pairing.py`,
+    `scripts/probe_profiles.py`, and the offline test suite (including new
+    `tests/test_fs.py`) for Windows (`Scripts/python.exe`, `Scripts/kobra-lan.exe`,
+    `USERPROFILE` isolation, and Windows DACL/junction/locking/binary tests),
+    and add an unprivileged `windows` (`windows-latest`, `amd64`, Python `3.12`)
+    job to `.github/workflows/package-checks.yml`.
+  - Document Windows (`amd64`) source/wheel/venv installation, home-directory
+    defaults, offline CI validation status, untested live Windows LAN hardware
+    boundary, and planned follow-up standalone release binaries across
+    `docs/compatibility.md`, `docs/releases.md`, `docs/development.md`,
+    `README.md`, and `ROADMAP.md`.
 - Add read-only stored and active file PNG preview extraction and push-only
   storage/Wi-Fi diagnostic telemetry without weakening safety or backward
   compatibility:

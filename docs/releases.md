@@ -37,7 +37,7 @@ python3 -m unittest discover -s tests -v
 
 The build baseline is Debian 13 with setuptools >=77 for SPDX license metadata.
 Ubuntu 24.04 consumes the same Debian-built package; installation requires only
-the declared system Python runtime and `python3-cryptography (>=41)`, without setuptools or other build tools. Python distributions declare `cryptography>=41`; installers resolve it before the command runs. Debian 13 provides version 43 and Ubuntu 24.04 provides version 41. The package remains pure Python; its crypto dependency uses distro-supported native libraries. macOS (`arm64`, Python `>=3.11`) is validated in CI for Python source and wheel/venv installation against the same hash-locked `requirements-runtime.txt` wheel closure; Debian `.deb` builds and acceptance remain Linux-only.
+the declared system Python runtime and `python3-cryptography (>=41)`, without setuptools or other build tools. Python distributions declare `cryptography>=41`; installers resolve it before the command runs. Debian 13 provides version 43 and Ubuntu 24.04 provides version 41. The package remains pure Python; its crypto dependency uses distro-supported native libraries. macOS (`arm64`, Python `>=3.11`) and Windows (`amd64`, Python `>=3.11`) are validated in CI for Python source and wheel/venv installation against the same hash-locked `requirements-runtime.txt` wheel closure; Debian `.deb` builds and acceptance remain Linux-only.
 
 Debian packages keep Markdown guides uncompressed so relative links resolve.
 The upstream changelog is installed as `changelog.gz`; Debian's `copyright`
@@ -205,6 +205,47 @@ Alternatively, install into a virtual environment from a locally built wheel
 Optional `ffmpeg` on `PATH` (for example `brew install ffmpeg`) is required
 only for `camera snapshot`; `camera status` and `camera pipe` require no
 external video binaries.
+
+## Windows (amd64) source and wheel installation
+
+Windows (`amd64`) is validated offline in CI (`windows-latest`, Python `3.12`)
+for Python `>=3.11` source and wheel/venv installs, including protected
+current-user/token-owner DACL enforcement, symlink and NTFS directory-junction
+refusal, non-blocking OS file locking (`LockFileEx`), binary `O_BINARY` image
+preservation, and `scripts/check_python.py` outside-checkout wheel acceptance
+against hash-locked `win_amd64` wheels in `requirements-runtime.txt`. Live
+printer hardware runs from Windows remain untested. Standalone `.exe` release
+binaries (planned next across Linux `amd64`/`arm64`, macOS `arm64`/`x86_64`,
+and Windows `amd64`), PyPI, and `winget` channels are not yet published; GitHub
+Releases currently publishes only the Debian `.deb` and `SHA256SUMS` assets.
+
+From PowerShell with Python `>=3.11` installed (for example via python.org or
+`uv`), create an isolated virtual environment and install the hash-locked
+runtime wheels and package:
+
+```powershell
+git clone https://github.com/eduardobittencourt/kobra-lan-cli.git
+cd kobra-lan-cli
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install --require-hashes --only-binary=:all: -r requirements-runtime.txt
+.venv\Scripts\python.exe -m pip install --no-deps .
+.venv\Scripts\kobra-lan.exe --version
+```
+
+Alternatively, install into a virtual environment from a locally built wheel
+(`python -m build --wheel`) or run with `uv sync --locked` and
+`.venv\Scripts\python.exe -m kobra_lan.cli`. The POSIX `/bin/sh` launcher
+`./kobra-lan` is for Linux and macOS; on Windows, use the installed
+`.venv\Scripts\kobra-lan.exe` console script.
+
+By default, profiles and local operational state use the same home-relative
+paths as Linux and macOS (`%USERPROFILE%\.config\kobra-lan` and
+`%USERPROFILE%\.local\share\kobra-lan\uploads`, overridable via `--config` and
+`--state-dir`), hardened with protected owner DACLs. Optional `ffmpeg` on
+`PATH` is required only for `camera snapshot`; `camera status` and
+`camera pipe` require no external video binaries. PowerShell completion
+generation is not yet implemented (`completion bash|zsh|fish` remains
+unchanged).
 
 ## Tag-driven release and recovery
 

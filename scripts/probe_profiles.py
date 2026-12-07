@@ -17,10 +17,13 @@ def main():
     parser.add_argument('--command', type=Path, required=True)
     args = parser.parse_args()
     import kobra_lan
+    from kobra_lan import fs
+    from kobra_lan.cli import main as cli_main
     from kobra_lan.mqtt import MQTTFailure
     from kobra_lan.qualification import QUALIFIED_FIRMWARE
     from kobra_lan.provisioning import Bundle
     assert {'site-packages','dist-packages'} & set(Path(kobra_lan.__file__).resolve().parts)
+    assert args.command.is_file(), f'Installed command not found: {args.command}'
     pin = 'a'*64
     duplicate_message = 'Upload already attempted; no network write was repeated'
     bundle = Bundle('Synthetic01',20030,'synthetic-user','synthetic-password','synthetic cert','synthetic key')
@@ -46,17 +49,26 @@ def main():
     def invoke(argv, expected=0):
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch.object(sys,'argv',[str(args.command),"--json",*argv]), redirect_stdout(stdout), redirect_stderr(stderr):
-            try:
-                runpy.run_path(str(args.command),run_name='__main__')
-            except SystemExit as exit:
-                assert exit.code==expected, (exit.code,stdout.getvalue())
+            if os.name == 'nt':
+                code = cli_main(["--json", *argv])
+                assert code == expected, (code, stdout.getvalue())
+            else:
+                try:
+                    runpy.run_path(str(args.command),run_name='__main__')
+                except SystemExit as exit:
+                    assert exit.code==expected, (exit.code,stdout.getvalue())
         assert not stderr.getvalue(), stderr.getvalue()
         assert 'synthetic-password' not in stdout.getvalue()
         return json.loads(stdout.getvalue())
 
     with tempfile.TemporaryDirectory(prefix='profiles-probe-',dir=Path.cwd()) as temporary:
         home=Path(temporary)
-        with patch.dict(os.environ,{'HOME':str(home)}), \
+        probe_env = dict(os.environ, HOME=str(home))
+        if os.name == 'nt':
+            probe_env['USERPROFILE'] = str(home)
+            probe_env.pop('HOMEDRIVE', None)
+            probe_env.pop('HOMEPATH', None)
+        with patch.dict(os.environ, probe_env, clear=True), \
                 patch('socket.create_connection',side_effect=AssertionError('No real sockets')), \
                 patch('kobra_lan.pairing.provision',return_value=bundle), \
                 patch('kobra_lan.pairing.observe_fingerprint',return_value=pin), \
@@ -70,7 +82,9 @@ def main():
             device=hashlib.sha256(b'Synthetic01').hexdigest()[:16]
             state=home/'.local/share/kobra-lan/uploads'
             directory=state/device; directory.mkdir(parents=True, mode=0o700)
+            fs.set_private_permissions(directory, is_dir=True)
             marker=directory/(sha+'.attempt'); marker.write_bytes(b'synthetic uncertain upload')
+            fs.set_private_permissions(marker, is_dir=False)
             upload=['files','upload',str(gcode),'--execute','--sha256',sha]
             assert invoke(upload,expected=2)['error']['message']==duplicate_message
             invoke(['printer','pair','--name','bancada','--host','192.0.2.10','--trust-sha256',pin])

@@ -1,17 +1,15 @@
 """Immutable payload upload, separate from print/start, without automatic retries."""
 import hashlib
 from contextlib import contextmanager
-import fcntl
 import http.client
 import json
-import os
 import re
-import stat
 import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import fs
 from .config import ProtocolError
 from .mqtt import MQTT
 from .printer import payload_data, sanitized, file_details, safe_file_details, list_files
@@ -29,31 +27,17 @@ ATTEMPT_SUFFIX = ".attempt"
 
 
 def atomic_json(path, data, *, directory_fd=None):
-    parent = os.dup(directory_fd) if directory_fd is not None else open_directory(path.parent, require_private=False)
-    try:
+    if directory_fd is not None:
+        atomic_json_at(directory_fd, path.name, data)
+        return
+    with open_directory(path.parent, require_private=False) as parent:
         atomic_json_at(parent, path.name, data)
-    finally:
-        os.close(parent)
 
 
 def atomic_json_at(parent, name, data):
     if not name or name in ('.', '..') or Path(name).name != name:
         raise ProtocolError("Invalid state filename")
-    tmp = name + "." + uuid.uuid4().hex + ".tmp"
-    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=parent)
-    try:
-        with os.fdopen(fd, "w") as stream:
-            json.dump(data, stream, indent=2)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
-        os.fsync(parent)
-    finally:
-        try:
-            os.unlink(tmp, dir_fd=parent)
-        except FileNotFoundError:
-            pass
+    fs.atomic_write_json(parent, name, data, indent=2, ensure_ascii=True, trailing_newline=True)
 
 
 def describe(path, remote_name=None):
@@ -127,15 +111,12 @@ def post_once(config, target, data, name):
 
 def reserve(directory, manifest, *, directory_fd=None):
     if directory_fd is None:
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        directory.chmod(0o700)
-        parent = open_directory(directory)
+        with open_directory(directory, create=True, require_private=False) as parent:
+            fs.set_private_permissions(parent.path, is_dir=True)
+            fs.check_private_dir(parent)
+            reserve_at(parent, manifest)
     else:
-        parent = os.dup(directory_fd)
-    try:
-        reserve_at(parent, manifest)
-    finally:
-        os.close(parent)
+        reserve_at(directory_fd, manifest)
     return directory / (manifest["sha256"] + ".json")
 
 
@@ -145,21 +126,17 @@ def reserve_at(parent, manifest, *, key=None, operation="upload"):
         raise ProtocolError("Invalid attempt identity")
     marker = key + ATTEMPT_SUFFIX
     try:
-        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        fs.write_bytes_private_exclusive(parent, marker, (json.dumps(manifest) + "\n").encode("utf-8"))
     except FileExistsError:
         raise ProtocolError(f"An {operation} attempt already exists; inspect its receipt, do not resend") from None
-    with os.fdopen(fd, "w") as stream:
-        stream.write(json.dumps(manifest) + "\n")
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.fsync(parent)
+    fs.sync_directory(parent)
 
 
 def attempted(parent, sha256):
     if not re.fullmatch(r'[a-f0-9]{64}', sha256):
         raise ProtocolError("Invalid attempt identity")
     try:
-        os.stat(sha256 + ATTEMPT_SUFFIX, dir_fd=parent, follow_symlinks=False)
+        fs.stat_entry(parent, sha256 + ATTEMPT_SUFFIX)
         return True
     except FileNotFoundError:
         return False
@@ -178,35 +155,23 @@ def execute(config, path, expected_sha256, state_dir, remote_name=None):
         return execute_locked(config, data, manifest, directory, directory_fd)
 
 
-def _open_lock_file(parent, filename, label):
-    fd = os.open(filename, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
-    try:
-        saved = os.fstat(fd)
-        if (not stat.S_ISREG(saved.st_mode) or saved.st_uid != os.geteuid()
-                or stat.S_IMODE(saved.st_mode) != 0o600 or saved.st_nlink != 1):
-            raise ProtocolError(f"{label} lock must be a private user-owned regular file")
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ProtocolError(f"Another {label.lower()} is active for this device; no command was sent") from None
-        return fd
-    except BaseException:
-        os.close(fd)
-        raise
-
-
 @contextmanager
 def device_lock(directory):
     """Serialize cooperating callers by device, retaining the lock inode after close."""
-    parent = open_directory(directory, create=True)
-    lock_fd = None
-    try:
-        lock_fd = _open_lock_file(parent, '.device.lock', "Device operation")
-        yield parent
-    finally:
-        if lock_fd is not None:
-            os.close(lock_fd)
-        os.close(parent)
+    with open_directory(directory, create=True) as parent:
+        with fs.acquire_file_lock(
+            parent,
+            '.device.lock',
+            exclusive=True,
+            create=True,
+            timeout=0.0,
+            require_private=True,
+            require_single_link=True,
+            error_cls=ProtocolError,
+            private_message="Device operation lock must be a private user-owned regular file",
+            busy_error=ProtocolError("Another device operation is active for this device; no command was sent"),
+        ):
+            yield parent
 
 
 def execute_locked(config, data, manifest, directory, directory_fd):
@@ -277,8 +242,7 @@ def ensure_directory_bound(directory, directory_fd, operation="upload"):
     except OSError:
         raise ProtocolError(message) from None
     try:
-        saved, observed = os.fstat(directory_fd), os.fstat(current)
-        if (saved.st_dev, saved.st_ino) != (observed.st_dev, observed.st_ino):
+        if not fs.same_directory(directory_fd, current):
             raise ProtocolError(message)
     finally:
-        os.close(current)
+        current.close()

@@ -7,12 +7,12 @@ PETG with baseline preparation. Unobserved combinations remain unqualified.
 """
 import hashlib
 import json
-import os
 import re
 import time
 from contextlib import ExitStack
 from pathlib import Path
 
+from . import fs
 from .config import ProtocolError
 from .filaments import inspect_gcode_filaments, parse_onboard_box, validate_color_channels
 from .mqtt import MQTT
@@ -64,7 +64,7 @@ def attempt_id(device, file_sha256, previous):
 
 def state_record(directory_fd, name):
     try:
-        os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+        fs.stat_entry(directory_fd, name)
     except FileNotFoundError:
         return MISSING
     try:
@@ -135,7 +135,7 @@ def active_project(info, project, filename):
 def legacy_root_present(directory_fd, file_sha256):
     for suffix in (ATTEMPT_SUFFIX, RECEIPT_SUFFIX):
         try:
-            os.stat(file_sha256 + suffix, dir_fd=directory_fd, follow_symlinks=False)
+            fs.stat_entry(directory_fd, file_sha256 + suffix)
             return True
         except FileNotFoundError:
             continue
@@ -299,7 +299,7 @@ def open_starts(resources, directory, create=False):
         if create:
             raise
         return None
-    resources.callback(os.close, directory_fd)
+    resources.callback(directory_fd.close)
     return directory_fd
 
 

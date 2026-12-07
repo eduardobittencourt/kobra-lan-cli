@@ -15,8 +15,9 @@ import unittest
 from unittest.mock import patch
 import zlib
 
-from kobra_lan import camera
+from kobra_lan import camera, fs
 from kobra_lan.config import ProtocolError
+from _fs_helpers import create_file_symlink_or_none
 
 SECRET_TOKEN = "T0kEnS3cR3t99"
 SYNTHETIC_FLV = b"FLV\x01\x01\x00\x00\x00\x09\x00\x00\x00\x00" + (b"\x09\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\x17\x00\x00\x00" * 16)
@@ -184,15 +185,9 @@ class LoopbackFLVServer:
 
 
 def write_fake_ffmpeg(directory: Path, mode="ok", argv_log: Path | None = None, require_bytes: bytes | None = None):
-    script = directory / "ffmpeg"
-    jpeg_hex = make_minimal_jpeg(1280, 720).hex()
-    png_hex = make_minimal_png(640, 360).hex()
-    log_path = repr(str(argv_log)) if argv_log is not None else "None"
-    req_hex = repr(require_bytes.hex()) if require_bytes is not None else "None"
-    script.write_text(
-        f"#!{sys.executable}\n"
+    script_body = (
         "import json, pathlib, sys, time\n"
-        f"log_path = {log_path}\n"
+        f"log_path = {repr(str(argv_log)) if argv_log is not None else 'None'}\n"
         "if log_path is not None:\n"
         "    with pathlib.Path(log_path).open('a', encoding='utf-8') as fh:\n"
         "        fh.write(json.dumps(sys.argv) + '\\n')\n"
@@ -207,7 +202,7 @@ def write_fake_ffmpeg(directory: Path, mode="ok", argv_log: Path | None = None, 
         "if mode == 'sleep':\n"
         "    time.sleep(5)\n"
         "    raise SystemExit(0)\n"
-        f"req_hex = {req_hex}\n"
+        f"req_hex = {repr(require_bytes.hex()) if require_bytes is not None else 'None'}\n"
         "if req_hex is not None:\n"
         "    req = bytes.fromhex(req_hex)\n"
         "    buf = bytearray()\n"
@@ -233,9 +228,17 @@ def write_fake_ffmpeg(directory: Path, mode="ok", argv_log: Path | None = None, 
         "if not data.startswith(b'FLV'):\n"
         "    sys.stderr.write('missing FLV on stdin\\n')\n"
         "    raise SystemExit(2)\n"
-        f"payload = bytes.fromhex({png_hex!r}) if 'png' in sys.argv else bytes.fromhex({jpeg_hex!r})\n"
+        f"payload = bytes.fromhex({make_minimal_png(640, 360).hex()!r}) if 'png' in sys.argv else bytes.fromhex({make_minimal_jpeg(1280, 720).hex()!r})\n"
         "sys.stdout.buffer.write(payload)\n"
     )
+    if fs.IS_WINDOWS:
+        py_script = directory / "ffmpeg_stub.py"
+        py_script.write_text(script_body, encoding="utf-8")
+        wrapper = directory / "ffmpeg.cmd"
+        wrapper.write_text(f'@echo off\r\n"{sys.executable}" "{py_script}" %*\r\n', encoding="utf-8")
+        return wrapper
+    script = directory / "ffmpeg"
+    script.write_text(f"#!{sys.executable}\n" + script_body, encoding="utf-8")
     script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return script
 
@@ -440,11 +443,13 @@ class CameraSnapshotAndPipeTests(unittest.TestCase):
             self.assertEqual(caught.exception.exit_code, 3)
             mqtt_mock.assert_not_called()
 
-        # Existing file (and symlink) rejected without --overwrite before network.
+        # Existing file (and symlink when supported) rejected without --overwrite before network.
         out_file.write_bytes(b"original")
         link_file = self.root / "link.jpg"
-        link_file.symlink_to(out_file)
-        for target in (out_file, link_file):
+        targets = [out_file]
+        if create_file_symlink_or_none(link_file, out_file):
+            targets.append(link_file)
+        for target in targets:
             with self.subTest(target=target.name), \
                     patch("kobra_lan.camera.MQTT") as mqtt_mock, \
                     patch("kobra_lan.camera.shutil.which", return_value="/usr/bin/ffmpeg"):
@@ -680,6 +685,7 @@ class CameraSnapshotAndPipeTests(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 3.0)
         self.assertFalse(out_file.exists())
 
+    @unittest.skipIf(fs.IS_WINDOWS, "POSIX non-blocking os.pipe select test")
     def test_pipe_enforces_deadline_and_counts_partial_write_when_stdout_blocks(self):
         self.server.chunks = [SYNTHETIC_FLV[:16]] + [b"\x00" * 65536] * 32
         read_fd, write_fd = os.pipe()

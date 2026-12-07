@@ -2,7 +2,10 @@
 import contextlib
 import io
 import os
-import pty
+if os.name != 'nt':
+    import pty
+else:
+    pty = None
 import select
 import shutil
 import subprocess
@@ -131,6 +134,8 @@ class CompletionTests(unittest.TestCase):
             self.assertNotIn('(kobra-lan ', script)
 
     def test_bash_sources_and_completes_root_nested_choices_and_files(self):
+        if os.name == 'nt' or not shutil.which('bash'):
+            self.skipTest('POSIX bash unavailable: native smoke test not performed')
         base_script = generate(build_parser(), 'bash')
         self.assertNotIn('mapfile', base_script)
         self.assertIn('type compopt >/dev/null 2>&1 && compopt -o filenames', base_script)
@@ -252,6 +257,8 @@ _kobra_lan; printf 'flag:%s\\n' "${COMPREPLY[@]}"
             self.assertIn(expected, process_no_compopt.stdout.splitlines())
 
     def test_bash_readline_inserts_spaced_paths_as_single_arguments(self):
+        if pty is None or not shutil.which('bash'):
+            self.skipTest('POSIX pty/bash unavailable: interactive completion test not performed')
         for disable_compopt in (False, True):
             with self.subTest(disable_compopt=disable_compopt), tempfile.TemporaryDirectory() as directory:
                 from pathlib import Path
@@ -466,8 +473,8 @@ _kobra_lan
             self.assertIn(expected, process.stdout.splitlines())
 
     def test_zsh_completes_local_files_natively_without_stubs(self):
-        if not shutil.which('zsh'):
-            self.skipTest('zsh unavailable: native smoke test not performed')
+        if pty is None or not shutil.which('zsh'):
+            self.skipTest('POSIX pty/zsh unavailable: native smoke test not performed')
         with tempfile.TemporaryDirectory() as directory:
             from pathlib import Path
             root = Path(directory)

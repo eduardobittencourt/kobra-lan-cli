@@ -75,7 +75,7 @@ Pairing SHALL verify MQTT authentication and a fresh status response before publ
 - **THEN** pairing fails without publishing configuration or replaying commands
 
 ### Requirement: Private compatible configuration persistence
-Successful pairing SHALL publish configuration loadable by existing commands, with private PEM files and config permissions `0600` under a user-owned directory with permissions `0700`. Publication SHALL be atomic and occur only after trust acceptance and status verification. Handled failures SHALL remove unpublished staged secrets and preserve files referenced by a published config.
+Successful pairing SHALL publish loadable configuration with private PEMs and configs (`0600` under a user-owned `0700` directory on POSIX, and equivalent protected owner DACLs on Windows). Publication SHALL be atomic without replacing existing destinations or following symlinks or NTFS reparse points, and SHALL occur only after trust acceptance and status verification. Handled failures SHALL remove unpublished staged secrets and preserve files referenced by a published config.
 
 #### Scenario: Successful save
 - **WHEN** pairing completes verification and saving succeeds
@@ -88,6 +88,10 @@ Successful pairing SHALL publish configuration loadable by existing commands, wi
 #### Scenario: Failure after publication
 - **WHEN** final cleanup or durability confirmation fails after a complete config becomes visible
 - **THEN** the CLI reports a persistence diagnostic while retaining the complete config and its referenced PEM files
+
+#### Scenario: Successful Windows private pairing publication
+- **WHEN** pairing completes verification on Windows (`win32`)
+- **THEN** the staging directory, client PEM files, and published `config.json` are created with protected current-user/token-owner DACLs, published atomically without replacing an existing destination, and loaded cleanly by subsequent commands
 
 ### Requirement: Preserve existing access and operational state
 Pairing SHALL refuse existing managed destinations and concurrent replacement, and preserve all other managed profiles and device-based receipts and attempt markers. A new unused name SHALL be required for an independent pairing.

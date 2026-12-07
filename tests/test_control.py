@@ -1,6 +1,5 @@
 """Offline unit tests for guarded print lifecycle controls (pause, resume, cancel)."""
 import hashlib
-import os
 from pathlib import Path
 import stat
 import tempfile
@@ -18,7 +17,10 @@ from kobra_lan.control import (
 )
 from kobra_lan.mqtt import MQTT, MQTTClosed, MQTTFailure, MQTTIOFailure
 from kobra_lan.profiles import ProfileLocalError, Registry
+from kobra_lan import fs
 from kobra_lan.upload import device_lock
+from _fs_helpers import (create_dir_link, is_dir_link, make_private_dir,
+                         remove_dir_link, set_permissive, set_private, write_private_bytes)
 from kobra_lan.watch import PREPARATION_STATES, START_ONLY_PREPARATION_STATES
 from test_client import config
 from test_diagnostics import INFO
@@ -424,41 +426,58 @@ class ControlExecutionAndSafetyTests(unittest.TestCase):
     def test_unsafe_or_replaced_state_directory_refuses_before_publish(self):
         device = hashlib.sha256(self.cfg.printer_id.encode()).hexdigest()[:16]
         device_dir = self.state_dir / device
-        self.state_dir.mkdir(parents=True, mode=0o700)
+        make_private_dir(self.state_dir)
 
-        # Case 1: symlinked device directory
-        decoy = self.root / "decoy"
-        decoy.mkdir(mode=0o700)
-        os.symlink(decoy, device_dir)
-        with patch("kobra_lan.control.MQTT", side_effect=AssertionError("must not connect")):
-            with self.assertRaises(OSError):
-                control_print(self.cfg, "cancel", self.state_dir)
-        self.assertTrue(device_dir.is_symlink())
-        self.assertEqual(list(decoy.iterdir()), [])
-        device_dir.unlink()
+        # Case 1: symlinked/junctioned device directory
+        decoy = make_private_dir(self.root / "decoy")
+        create_dir_link(device_dir, decoy)
+        try:
+            with patch("kobra_lan.control.MQTT", side_effect=AssertionError("must not connect")):
+                with self.assertRaises(OSError):
+                    control_print(self.cfg, "cancel", self.state_dir)
+            self.assertTrue(is_dir_link(device_dir))
+            self.assertEqual(list(decoy.iterdir()), [])
+        finally:
+            remove_dir_link(device_dir)
 
-        # Case 2: permissive 0755 device directory (permissions unchanged)
+        # Case 2: permissive device directory (permissions unchanged)
         device_dir.mkdir(mode=0o755)
-        device_dir.chmod(0o755)
-        with patch("kobra_lan.control.MQTT", side_effect=AssertionError("must not connect")):
-            with self.assertRaises(ProfileLocalError):
-                control_print(self.cfg, "cancel", self.state_dir)
-        self.assertEqual(stat.S_IMODE(device_dir.stat().st_mode), 0o755)
-        device_dir.chmod(0o700)
+        set_permissive(device_dir, is_dir=True)
+        try:
+            with patch("kobra_lan.control.MQTT", side_effect=AssertionError("must not connect")):
+                with self.assertRaises(ProfileLocalError):
+                    control_print(self.cfg, "cancel", self.state_dir)
+            if not fs.IS_WINDOWS:
+                self.assertEqual(stat.S_IMODE(device_dir.stat().st_mode), 0o755)
+        finally:
+            set_private(device_dir, is_dir=True)
 
         # Case 3: replaced state directory between pre-flight query and publish
-        detached = self.root / "detached"
+        if fs.IS_WINDOWS:
+            calls = 0
+            def mismatch_second(*args, **kwargs):
+                nonlocal calls
+                calls += 1
+                return calls < 2
+            with patch("kobra_lan.control.MQTT", return_value=self.session), \
+                    patch("kobra_lan.fs.same_directory", side_effect=mismatch_second):
+                self.client.query.return_value = report_with("busy", project_dict("printing"))
+                with self.assertRaisesRegex(ProtocolError, "state location changed"):
+                    control_print(self.cfg, "pause", self.state_dir)
+            self.client.control_once.assert_not_called()
+        else:
+            detached = self.root / "detached"
 
-        def query_and_swap(*args, **kwargs):
-            self.state_dir.rename(detached)
-            device_dir.mkdir(parents=True, mode=0o700)
-            return report_with("busy", project_dict("printing"))
+            def query_and_swap(*args, **kwargs):
+                self.state_dir.rename(detached)
+                device_dir.mkdir(parents=True, mode=0o700)
+                return report_with("busy", project_dict("printing"))
 
-        with patch("kobra_lan.control.MQTT", return_value=self.session):
-            self.client.query.side_effect = query_and_swap
-            with self.assertRaisesRegex(ProtocolError, "state location changed"):
-                control_print(self.cfg, "pause", self.state_dir)
-        self.client.control_once.assert_not_called()
+            with patch("kobra_lan.control.MQTT", return_value=self.session):
+                self.client.query.side_effect = query_and_swap
+                with self.assertRaisesRegex(ProtocolError, "state location changed"):
+                    control_print(self.cfg, "pause", self.state_dir)
+            self.client.control_once.assert_not_called()
 
     def test_existing_profiles_receipts_markers_and_observations_remain_byte_for_byte_unchanged(self):
         digest = hashlib.sha256(self.cfg.printer_id.encode()).hexdigest()
@@ -471,7 +490,7 @@ class ControlExecutionAndSafetyTests(unittest.TestCase):
         starts_dir = self.state_dir / "starts" / prefix
         obs_dir = self.state_dir / "observations" / prefix
         for d in (upload_dir, starts_dir, obs_dir):
-            d.mkdir(parents=True, mode=0o700)
+            make_private_dir(d)
         preserved_files = [
             upload_dir / ("a" * 64 + ".attempt"),
             upload_dir / ("a" * 64 + ".json"),
@@ -480,8 +499,7 @@ class ControlExecutionAndSafetyTests(unittest.TestCase):
             obs_dir / ("obs-" + "c" * 32 + ".json"),
         ]
         for path in preserved_files:
-            path.write_bytes(b'{"synthetic":true}\n')
-            path.chmod(0o600)
+            write_private_bytes(path, b'{"synthetic":true}\n')
         all_preserved = [*preserved_files, *(p for p in (self.root / "profiles-private").rglob("*") if p.is_file())]
         before = {p: (stat.S_IMODE(p.stat().st_mode), p.read_bytes()) for p in all_preserved}
 

@@ -1,7 +1,6 @@
 """Offline unit tests for the centralized hardware qualification registry."""
 from dataclasses import FrozenInstanceError
 import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -537,14 +536,11 @@ class QualificationRegistryTests(unittest.TestCase):
                     q.require_qualified_tier(bad_cfg, "print start")
 
     def test_config_load_and_tier_validation(self):
+        from _fs_helpers import write_private_text
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            cert = root / "client.crt"
-            key = root / "client.key"
-            cert.write_text("cert")
-            key.write_text("key")
-            os.chmod(cert, 0o600)
-            os.chmod(key, 0o600)
+            cert = write_private_text(root / "client.crt", "cert")
+            key = write_private_text(root / "client.key", "key")
 
             base = {
                 "host": "192.0.2.10",
@@ -558,10 +554,7 @@ class QualificationRegistryTests(unittest.TestCase):
             }
 
             def write_cfg(name, payload):
-                path = root / name
-                path.write_text(json.dumps(payload))
-                os.chmod(path, 0o600)
-                return path
+                return write_private_text(root / name, json.dumps(payload))
 
             # Legacy Kobra X config omitting qualification_tier defaults to "qualified".
             legacy = Config.load(write_cfg("legacy.json", base))

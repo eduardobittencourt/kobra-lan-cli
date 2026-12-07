@@ -2,7 +2,6 @@
 from contextlib import ExitStack
 import hashlib
 import math
-import os
 from pathlib import Path
 import re
 import socket
@@ -556,7 +555,7 @@ def persist_observation(
     except (OSError, ValueError, ProtocolError):
         return None
     finally:
-        os.close(directory_fd)
+        directory_fd.close()
     return observation_id
 
 

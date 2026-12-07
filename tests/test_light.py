@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 from kobra_lan.config import ProtocolError
 from kobra_lan.light import LightUncertain, light_status, parse_light_report, set_light
 from kobra_lan.mqtt import MQTT, MQTTClosed, MQTTFailure
+from _fs_helpers import make_private_dir
 from kobra_lan.upload import device_lock
 from test_client import config
 from test_diagnostics import INFO
@@ -156,8 +157,7 @@ class SetLightTests(unittest.TestCase):
 
     def test_toggle_on_and_off_confirm_observed_state_preserving_local_files(self):
         device_digest = hashlib.sha256(self.cfg.printer_id.encode()).hexdigest()
-        device_dir = self.state_dir / device_digest[:16]
-        device_dir.mkdir(parents=True, mode=0o700)
+        device_dir = make_private_dir(self.state_dir / device_digest[:16])
         sentinel = device_dir / "receipt.json"
         sentinel.write_text('{"preserved": true}', encoding="utf-8")
 

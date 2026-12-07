@@ -6,12 +6,12 @@ import os
 import re
 import socket
 import ssl
-import stat
 import sys
 import uuid
 from dataclasses import asdict
 from pathlib import Path
 
+from . import fs
 from .config import Config, ProtocolError
 from .mqtt import MQTT
 from .printer import payload_data
@@ -80,7 +80,6 @@ def verify_status(config):
     return {"firmware": info["version"], "state": info["state"]}
 
 
-
 def validate_pin(expected):
     """Reject malformed explicit pins before any network or trust prompt."""
     if expected is not None and (not isinstance(expected, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", expected)):
@@ -122,28 +121,29 @@ def accept_trust(config, observed, expected=None, stdin=None, stderr=None):
         raise ProtocolError("Trust: fingerprint was not explicitly accepted")
 
 
-
 class PrivateStage:
-    """Directory descriptors keep managed operations independent of symlink races."""
+    """Pinned directory handles keep managed operations independent of symlink races."""
     def __init__(self, destination):
-        """Open the absent destination through nonsymlink private directory descriptors."""
+        """Open the absent destination through non-symlink private directory handles."""
         self.path = Path(os.path.abspath(destination))
-        self.parent_fd = self.stage_fd = None
+        self.parent_handle = self.stage_handle = None
         self.stage_name = None
         self.committed = False
         self.files = set()
         try:
-            self.parent_fd = open_directory(self.path.parent, create=True, require_private=False)
-            # lexists semantics, including dangling symlinks.
+            self.parent_handle = open_directory(self.path.parent, create=True, require_private=False)
+            # lexists semantics, including dangling symlinks and reparse points.
             try:
-                os.stat(self.path.name, dir_fd=self.parent_fd, follow_symlinks=False)
+                fs.stat_entry(self.parent_handle, self.path.name)
             except FileNotFoundError:
                 pass
             else:
                 raise OSError("Persistence: config exists; inspect the profile or choose another unused --name")
-            current = os.fstat(self.parent_fd)
-            if current.st_uid != os.geteuid() or stat.S_IMODE(current.st_mode) != 0o700:
-                raise OSError("Persistence: config parent must be user-owned with permissions 0700")
+            fs.check_private_dir(
+                self.parent_handle,
+                error_cls=OSError,
+                message="Persistence: config parent must be user-owned with permissions 0700",
+            )
         except BaseException:
             self.close()
             raise
@@ -158,26 +158,28 @@ class PrivateStage:
                 self.committed = self._candidate_is_published()
             if self.stage_name is not None and not self.committed:
                 for name in self.files:
-                    os.unlink(name, dir_fd=self.stage_fd)
-                os.rmdir(self.stage_name, dir_fd=self.parent_fd)
+                    fs.unlink_entry(self.stage_handle, name)
+                # Close the stage directory handle before rmdir so Windows allows removal.
+                if self.stage_handle is not None:
+                    self.stage_handle.close()
+                    self.stage_handle = None
+                fs.rmdir_entry(self.parent_handle, self.stage_name)
         finally:
             self.close()
 
     def close(self):
-        """Close only directory descriptors owned by this staging invocation."""
-        for attr in ('stage_fd', 'parent_fd'):
-            fd = getattr(self, attr, None)
-            if fd is not None:
-                os.close(fd)
+        """Close only directory handles owned by this staging invocation."""
+        for attr in ('stage_handle', 'parent_handle'):
+            handle = getattr(self, attr, None)
+            if handle is not None:
+                handle.close()
                 setattr(self, attr, None)
 
     def write_secret(self, name, content):
         """Exclusively create and fsync one private file relative to the staging directory."""
-        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                     0o600, dir_fd=self.stage_fd)
+        fd = fs.create_private_file(self.stage_handle, name, binary=True, private=True)
         self.files.add(name)
         with os.fdopen(fd, 'wb') as stream:
-            os.fchmod(stream.fileno(), 0o600)
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
@@ -185,12 +187,10 @@ class PrivateStage:
     def prepare(self, bundle, host, *, qualification_tier=QUALIFICATION_TIER_QUALIFIED):
         """Stage validated client PEMs and construct an unpublished private config."""
         name = '.pair-' + uuid.uuid4().hex
-        os.mkdir(name, 0o700, dir_fd=self.parent_fd)
+        self.stage_handle = fs.open_relative_directory(
+            self.parent_handle, name, create=True, require_private=True, error_cls=OSError
+        )
         self.stage_name = name
-        self.stage_fd = os.open(self.stage_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                                dir_fd=self.parent_fd)
-        # Explicit modes also work with unusually restrictive umasks.
-        os.fchmod(self.stage_fd, 0o700)
         self.write_secret('client.crt', bundle.certificate.encode())
         self.write_secret('client.key', bundle.private_key.encode())
         root = self.path.parent / self.stage_name
@@ -200,25 +200,22 @@ class PrivateStage:
 
     def _candidate_is_published(self):
         """Compare candidate/destination inodes, retaining secrets if uncertain."""
-        if self.stage_fd is None or CANDIDATE_FILE not in self.files:
+        if self.stage_handle is None or CANDIDATE_FILE not in self.files:
             return False
         try:
-            source = os.stat(CANDIDATE_FILE, dir_fd=self.stage_fd, follow_symlinks=False)
-            target = os.stat(self.path.name, dir_fd=self.parent_fd, follow_symlinks=False)
+            return fs.same_entry(self.stage_handle, CANDIDATE_FILE, self.parent_handle, self.path.name)
         except FileNotFoundError:
             return False
         except OSError:
             # Uncertain ownership must never delete potentially referenced PEMs.
             return True
-        return (source.st_dev, source.st_ino) == (target.st_dev, target.st_ino)
 
     def publish(self, config):
         """Durably publish a complete config without replacing a destination."""
         self.write_secret(CANDIDATE_FILE, json.dumps(asdict(config), ensure_ascii=True).encode())
-        os.fsync(self.stage_fd)
+        fs.sync_directory(self.stage_handle)
         try:
-            os.link(CANDIDATE_FILE, self.path.name, src_dir_fd=self.stage_fd,
-                    dst_dir_fd=self.parent_fd, follow_symlinks=False)
+            fs.link_entry(self.stage_handle, CANDIDATE_FILE, self.parent_handle, self.path.name)
             self.committed = True
         except BaseException:
             # Reconcile asynchronous interruptions as well as filesystem errors,
@@ -227,11 +224,10 @@ class PrivateStage:
             raise
         # From this instruction onward cleanup must preserve referenced PEMs,
         # even if fsync or removing the extra JSON link raises.
-        os.fsync(self.parent_fd)
-        os.unlink(CANDIDATE_FILE, dir_fd=self.stage_fd)
+        fs.sync_directory(self.parent_handle)
+        fs.unlink_entry(self.stage_handle, CANDIDATE_FILE)
         self.files.remove(CANDIDATE_FILE)
-        os.fsync(self.stage_fd)
-
+        fs.sync_directory(self.stage_handle)
 
 
 class PairingLocalError(OSError):

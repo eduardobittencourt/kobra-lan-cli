@@ -2,10 +2,10 @@
 from contextlib import ExitStack
 import hashlib
 import math
-import os
 from pathlib import Path
 import re
 
+from . import fs
 from .cli_output import safe_text
 from .config import ProtocolError
 from .filaments import normalize_color
@@ -81,7 +81,7 @@ def _open_optional_dir(resources, path):
         raise ProfileLocalError(
             "Local state directory must be a user-owned private directory (0700) without symlinks"
         ) from None
-    resources.callback(os.close, fd)
+    resources.callback(fd.close)
     return fd
 
 
@@ -396,7 +396,7 @@ def _scan_starts(starts_fd, uploads_fd, device_digest):
     if starts_fd is None:
         return []
     keys = set()
-    for name in os.listdir(starts_fd):
+    for name in fs.listdir_entries(starts_fd):
         match = START_FILE_RE.fullmatch(name)
         if match is not None:
             keys.add(match.group(1))
@@ -603,7 +603,7 @@ def _scan_observations(obs_fd, device_digest):
     if obs_fd is None:
         return []
     entries = []
-    for name in os.listdir(obs_fd):
+    for name in fs.listdir_entries(obs_fd):
         match = OBS_FILE_RE.fullmatch(name)
         if match is not None:
             entries.append((name, match.group(1)))

@@ -13,7 +13,7 @@ import venv
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from check_python import install_runtime
+from check_python import install_runtime, venv_executable
 
 
 class RuntimeInstallTests(unittest.TestCase):
@@ -23,7 +23,7 @@ class RuntimeInstallTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         venv.EnvBuilder(with_pip=True).create(self.root / 'venv')
-        self.python = self.root / 'venv/bin/python'
+        self.python = venv_executable(self.root / 'venv', 'python')
         self.wheels = self.root / 'wheels'
         self.wheels.mkdir()
         self.requirements = self.root / 'requirements.txt'

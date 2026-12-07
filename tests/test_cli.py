@@ -712,15 +712,18 @@ class PrinterDiscoverCliTests(unittest.TestCase):
         import json
         import tempfile
         from pathlib import Path
+        from _fs_helpers import create_file_symlink_or_none
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             out_path = root / "preview.png"
             existing = root / "existing.png"
             existing.write_bytes(b"original")
             link = root / "link.png"
-            link.symlink_to(existing)
+            bad_paths = [existing]
+            if create_file_symlink_or_none(link, existing):
+                bad_paths.append(link)
 
-            for bad_path in (existing, link):
+            for bad_path in bad_paths:
                 for mode in ([], ["--json"]):
                     out, err = io.StringIO(), io.StringIO()
                     with self.subTest(bad_path=bad_path.name, mode=mode), \
@@ -824,12 +827,13 @@ class NamedOnlySetupTests(unittest.TestCase):
         from pathlib import Path
         from kobra_lan.profiles import Registry
         from kobra_lan.config import ProtocolError
+        from _fs_helpers import make_private_dir
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)/'private'
             registry = Registry(root)
             self.assertEqual(registry.inventory(), {'profiles': [], 'default': None})
             self.assertFalse(root.exists())
-            root.mkdir(mode=0o700)
+            make_private_dir(root)
             (root/'config.json').write_text('synthetic invalid config that must never be read')
             with patch('kobra_lan.profiles.Config.load') as load:
                 self.assertEqual(registry.inventory(), {'profiles': [], 'default': None})
@@ -842,17 +846,16 @@ class NamedOnlySetupTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from kobra_lan.profiles import Registry, ProfileLocalError
+        from _fs_helpers import make_private_dir, write_private_text
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)/'private'
-            root.mkdir(mode=0o700)
+            make_private_dir(root)
             registry = Registry(root)
             for default in ('legacy-fallback', 'require-explicit'):
                 content = json.dumps({'version': 1, 'profiles': {}, 'default': default})
-                path = root/'profiles.json'
-                path.write_text(content)
-                path.chmod(0o600)
+                path = write_private_text(root/'profiles.json', content)
                 self.assertRaises(ProfileLocalError, registry.read)
-                self.assertEqual(path.read_text(), content)
+                self.assertEqual(path.read_text(encoding='utf-8'), content)
 
 
 class ExperimentalReadonlyMutationGateTests(unittest.TestCase):

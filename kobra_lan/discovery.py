@@ -7,6 +7,7 @@ auto-pairs, never writes profiles or state, and never exposes raw LOCATION URLs
 or cloud binding codes (cn).
 """
 import ipaddress
+import os
 import re
 import select
 import socket
@@ -249,6 +250,9 @@ def discover_printers(
                     socket.IP_MULTICAST_IF,
                     socket.inet_aton(interface),
                 )
+            elif os.name == "nt":
+                # Winsock requires an explicit bind before select/recvfrom on UDP sockets.
+                sock.bind(("", 0))
 
             start = monotonic()
             deadline = start + timeout
