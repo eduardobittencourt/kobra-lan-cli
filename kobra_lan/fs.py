@@ -1189,6 +1189,19 @@ def write_binary_atomic(
                 pass
 
 
+def _open_existing_win_lock_fd(lock_path, error_cls, private_message):
+    st = os.lstat(lock_path)
+    if is_reparse_or_symlink(st):
+        raise OSError(
+            errno.ELOOP,
+            "Refusing to follow symlink or reparse point",
+            str(lock_path),
+        )
+    if not stat.S_ISREG(st.st_mode):
+        raise error_cls(private_message or DEFAULT_WINDOWS_PRIVATE_MESSAGE)
+    return os.open(lock_path, os.O_RDWR | O_BINARY | O_CLOEXEC)
+
+
 @contextmanager
 def acquire_file_lock(
     handle,
@@ -1219,17 +1232,11 @@ def acquire_file_lock(
                         0o600,
                     )
                 except FileExistsError:
-                    st = os.lstat(lock_path)
-                    if is_reparse_or_symlink(st) or not stat.S_ISREG(st.st_mode):
-                        raise error_cls(private_message or DEFAULT_WINDOWS_PRIVATE_MESSAGE) from None
-                    lock_fd = os.open(lock_path, os.O_RDWR | O_BINARY | O_CLOEXEC)
+                    lock_fd = _open_existing_win_lock_fd(lock_path, error_cls, private_message)
                 else:
                     set_private_permissions(lock_path, is_dir=False)
             else:
-                st = os.lstat(lock_path)
-                if is_reparse_or_symlink(st) or not stat.S_ISREG(st.st_mode):
-                    raise error_cls(private_message or DEFAULT_WINDOWS_PRIVATE_MESSAGE)
-                lock_fd = os.open(lock_path, os.O_RDWR | O_BINARY | O_CLOEXEC)
+                lock_fd = _open_existing_win_lock_fd(lock_path, error_cls, private_message)
             if require_private:
                 check_private_file(
                     lock_fd,
