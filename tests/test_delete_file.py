@@ -16,7 +16,10 @@ from kobra_lan.jobs import job_info, list_jobs
 from kobra_lan.mqtt import MQTT, MQTTClosed, MQTTFailure
 from kobra_lan.profiles import ProfileLocalError
 from kobra_lan.start import attempt_id, review_digest
+from kobra_lan import fs
 from kobra_lan.upload import atomic_json, describe, device_lock, execute, reserve_at
+from _fs_helpers import (create_dir_link, create_file_symlink_or_none, make_private_dir,
+                         remove_dir_link, restore_private, set_permissive, write_private_text)
 from kobra_lan.watch import persist_observation
 from test_client import GCODE
 from test_control import qualified_config, report_with
@@ -38,20 +41,23 @@ class DeleteLeaseTests(unittest.TestCase):
                     pass
 
     def test_delete_refuses_symlink_and_non_private_directory(self):
-        actual = self.root / "actual"
-        actual.mkdir(mode=0o700)
-        self.device_dir.symlink_to(actual, target_is_directory=True)
-        with self.assertRaises((OSError, ProfileLocalError)):
-            with device_lock(self.device_dir):
-                pass
-        self.assertEqual(list(actual.iterdir()), [])
-        self.device_dir.unlink()
+        actual = make_private_dir(self.root / "actual")
+        create_dir_link(self.device_dir, actual)
+        try:
+            with self.assertRaises((OSError, ProfileLocalError)):
+                with device_lock(self.device_dir):
+                    pass
+            self.assertEqual(list(actual.iterdir()), [])
+        finally:
+            remove_dir_link(self.device_dir)
         self.device_dir.mkdir()
-        self.device_dir.chmod(0o755)
+        set_permissive(self.device_dir, is_dir=True)
+        self.addCleanup(restore_private, self.device_dir, is_dir=True)
         with self.assertRaises(ProfileLocalError):
             with device_lock(self.device_dir):
                 pass
-        self.assertEqual(self.device_dir.stat().st_mode & 0o777, 0o755)
+        if not fs.IS_WINDOWS:
+            self.assertEqual(self.device_dir.stat().st_mode & 0o777, 0o755)
 
 
 class DeleteFileTests(unittest.TestCase):
@@ -170,6 +176,20 @@ class DeleteFileTests(unittest.TestCase):
         self.client.delete_file_once.assert_called_once()
 
     def test_replaced_device_directory_refused_before_delete_publish(self):
+        if fs.IS_WINDOWS:
+            calls = 0
+            def mismatch_second(*args, **kwargs):
+                nonlocal calls
+                calls += 1
+                return calls < 2
+            self.client.query.side_effect = [self.before, self.listing(self.entry)]
+            with patch("kobra_lan.delete_file.MQTT", return_value=self.session), \
+                    patch("kobra_lan.fs.same_directory", side_effect=mismatch_second):
+                with self.assertRaisesRegex(ProtocolError, "state location changed"):
+                    delete_file(self.config, self.filename, self.state_dir)
+            self.client.delete_file_once.assert_not_called()
+            return
+
         def responses():
             yield self.before
             self.device_dir.rename(self.state_dir / "moved")
@@ -296,8 +316,7 @@ class DeleteFileTests(unittest.TestCase):
             atomic_json(self.device_dir / (sha + ".json"), {
                 **manifest, "status": "uploaded_verified_by_listing_and_metadata",
             }, directory_fd=device_fd)
-        starts = self.state_dir / "starts" / self.device[:16]
-        starts.mkdir(parents=True, mode=0o700)
+        starts = make_private_dir(self.state_dir / "starts" / self.device[:16])
         plan = make_plan(self.device, sha, filename=self.filename)
         identity = attempt_id(self.device, sha, None)
         atomic_json(starts / (identity + ".attempt"), {
@@ -321,10 +340,8 @@ class DeleteFileTests(unittest.TestCase):
         )
         other_hash = "a" * 64
         atomic_json(self.device_dir / (other_hash + ".json"), {"sha256": other_hash, "remote_filename": "other.gcode"})
-        (self.device_dir / ("b" * 64 + ".json")).symlink_to(self.device_dir / (sha + ".json"))
-        corrupt = starts / ("c" * 64 + ".json")
-        corrupt.write_text("{")
-        corrupt.chmod(0o600)
+        create_file_symlink_or_none(self.device_dir / ("b" * 64 + ".json"), self.device_dir / (sha + ".json"))
+        write_private_text(starts / ("c" * 64 + ".json"), "{")
 
         def snapshot():
             return {

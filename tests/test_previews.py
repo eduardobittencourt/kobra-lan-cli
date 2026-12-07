@@ -13,6 +13,7 @@ import zlib
 from kobra_lan import previews
 from kobra_lan.camera import PNG_MAGIC
 from kobra_lan.config import ProtocolError
+from _fs_helpers import create_dir_link, create_file_symlink_or_none, remove_dir_link
 
 
 def _png_chunk(chunk_type, payload):
@@ -215,17 +216,18 @@ class StoredFilePreviewTests(unittest.TestCase):
         existing = self.root / "existing.png"
         existing.write_bytes(b"keep-me")
         link_file = self.root / "link.png"
-        link_file.symlink_to(existing)
+        link_file_created = create_file_symlink_or_none(link_file, existing)
         subdir = self.root / "real_dir"
         subdir.mkdir()
         nested = subdir / "nested"
         nested.mkdir()
         link_dir = self.root / "link_dir"
-        link_dir.symlink_to(subdir)
+        create_dir_link(link_dir, subdir)
+        self.addCleanup(remove_dir_link, link_dir)
         dir_as_png = self.root / "dir.png"
         dir_as_png.mkdir()
 
-        cases = (
+        cases = [
             ("neither selector", dict(filename=None, active=False, output_path=self.root / "a.png")),
             ("both selectors", dict(filename="benchy.gcode", active=True, output_path=self.root / "a.png")),
             ("bad filename", dict(filename="../bad.gcode", active=False, output_path=self.root / "a.png")),
@@ -234,13 +236,16 @@ class StoredFilePreviewTests(unittest.TestCase):
             ("missing parent", dict(filename="benchy.gcode", output_path=self.root / "missing" / "out.png")),
             ("directory dest", dict(filename="benchy.gcode", output_path=dir_as_png)),
             ("existing without overwrite", dict(filename="benchy.gcode", output_path=existing, overwrite=False)),
-            ("symlink dest without overwrite", dict(filename="benchy.gcode", output_path=link_file, overwrite=False)),
-            ("symlink dest with overwrite", dict(filename="benchy.gcode", output_path=link_file, overwrite=True)),
             ("symlink parent", dict(filename="benchy.gcode", output_path=link_dir / "out.png")),
             ("symlink ancestor", dict(filename="benchy.gcode", output_path=link_dir / "nested" / "out.png")),
             ("absolute dotdot via symlink", dict(filename="benchy.gcode", output_path=Path(str(link_dir) + "/../real_dir/out.png"))),
             ("absolute dotdot", dict(filename="benchy.gcode", output_path=Path(str(nested) + "/../out.png"))),
-        )
+        ]
+        if link_file_created:
+            cases.extend([
+                ("symlink dest without overwrite", dict(filename="benchy.gcode", output_path=link_file, overwrite=False)),
+                ("symlink dest with overwrite", dict(filename="benchy.gcode", output_path=link_file, overwrite=True)),
+            ])
         cfg = make_config()
         for label, kwargs in cases:
             with self.subTest(label=label), patch("kobra_lan.previews.MQTT") as mqtt_mock:
@@ -264,7 +269,7 @@ class StoredFilePreviewTests(unittest.TestCase):
                     cfg, filename="benchy.gcode", output_path=Path("real_dir/nested/rel.png")
                 )
             self.assertEqual((self.root / "real_dir/nested/rel.png").read_bytes(), self.png_preview)
-            self.assertEqual(rel_res["output_path"], "real_dir/nested/rel.png")
+            self.assertEqual(rel_res["output_path"], str(Path("real_dir/nested/rel.png")))
             for bad_rel in (Path("link_dir/nested/rel.png"), Path("real_dir/../real_dir/rel.png")):
                 with self.subTest(bad_rel=str(bad_rel)), patch("kobra_lan.previews.MQTT") as mqtt_mock:
                     with self.assertRaises(previews.PreviewArgumentError):
@@ -398,16 +403,17 @@ class StoredFilePreviewTests(unittest.TestCase):
 
     def test_fifo_destination_and_mid_request_directory_swap_are_rejected(self):
         cfg = make_config()
-        fifo_path = self.root / "pipe.png"
-        os.mkfifo(fifo_path)
-        for overwrite in (False, True):
-            with self.subTest(overwrite=overwrite), patch("kobra_lan.previews.MQTT") as mqtt_mock:
-                with self.assertRaises(previews.PreviewArgumentError):
-                    previews.file_preview(cfg, filename="benchy.gcode", output_path=fifo_path, overwrite=overwrite)
-                mqtt_mock.assert_not_called()
-        self.assertTrue(fifo_path.exists())
+        if hasattr(os, "mkfifo"):
+            fifo_path = self.root / "pipe.png"
+            os.mkfifo(fifo_path)
+            for overwrite in (False, True):
+                with self.subTest(overwrite=overwrite), patch("kobra_lan.previews.MQTT") as mqtt_mock:
+                    with self.assertRaises(previews.PreviewArgumentError):
+                        previews.file_preview(cfg, filename="benchy.gcode", output_path=fifo_path, overwrite=overwrite)
+                    mqtt_mock.assert_not_called()
+            self.assertTrue(fifo_path.exists())
 
-        # Swap the validated output directory with a symlink during the MQTT request.
+        # Swap the validated output directory with a symlink/junction during the MQTT request.
         export_dir = self.root / "export"
         export_dir.mkdir()
         moved_dir = self.root / "moved"
@@ -420,9 +426,10 @@ class StoredFilePreviewTests(unittest.TestCase):
                 resp = super().query(kind, action=action, data=data, require_fresh=require_fresh)
                 if kind == "file" and action == "fileDetails":
                     export_dir.rename(moved_dir)
-                    export_dir.symlink_to(victim_dir)
+                    create_dir_link(export_dir, victim_dir)
                 return resp
 
+        self.addCleanup(remove_dir_link, export_dir)
         with patch("kobra_lan.previews.MQTT", SwappingMQTT):
             with self.assertRaises(previews.PreviewArgumentError):
                 previews.file_preview(cfg, filename="benchy.gcode", output_path=out, overwrite=True)

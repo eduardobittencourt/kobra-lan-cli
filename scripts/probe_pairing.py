@@ -10,6 +10,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import runpy
 import sys
@@ -28,8 +29,10 @@ def main():
     parser.add_argument('--command', required=True, type=Path)
     args = parser.parse_args()
     import kobra_lan
+    from kobra_lan.cli import main as cli_main
     from kobra_lan.config import Config
     assert {'site-packages', 'dist-packages'} & set(Path(kobra_lan.__file__).resolve().parts), 'Must use installed modules'
+    assert args.command.is_file(), f'Installed command not found: {args.command}'
     key = rsa.generate_private_key(public_exponent=65537,key_size=2048)
     name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME,'Synthetic installed probe')])
     now = datetime.now(timezone.utc)
@@ -65,15 +68,24 @@ def main():
         """Capture one installed command and reject failure, stderr or leaked synthetic credentials."""
         stdout,stderr = io.StringIO(),io.StringIO()
         with patch.object(sys,'argv',[str(args.command),"--json",*argv]), redirect_stdout(stdout), redirect_stderr(stderr):
-            try: runpy.run_path(str(args.command),run_name='__main__')
-            except SystemExit as exit: assert exit.code==0, (exit.code,stdout.getvalue())
+            if os.name == 'nt':
+                code = cli_main(["--json", *argv])
+                assert code == 0, (code, stdout.getvalue())
+            else:
+                try: runpy.run_path(str(args.command),run_name='__main__')
+                except SystemExit as exit: assert exit.code==0, (exit.code,stdout.getvalue())
         result = json.loads(stdout.getvalue()); assert result['ok']; assert not stderr.getvalue()
         assert 'offline-password' not in stdout.getvalue()
         return result['result']
     with tempfile.TemporaryDirectory(prefix='pairing-probe-',dir=Path.cwd()) as temporary:
         home = Path(temporary)
         destination = home/'.config/kobra-lan/profiles/bench/config.json'
-        with patch.dict('os.environ', {'HOME': str(home)}), patch('socket.create_connection',side_effect=AssertionError('No real network permitted')) as network, \
+        probe_env = dict(os.environ, HOME=str(home))
+        if os.name == 'nt':
+            probe_env['USERPROFILE'] = str(home)
+            probe_env.pop('HOMEDRIVE', None)
+            probe_env.pop('HOMEPATH', None)
+        with patch.dict(os.environ, probe_env, clear=True), patch('socket.create_connection',side_effect=AssertionError('No real network permitted')) as network, \
              patch('kobra_lan.provisioning.http.client.HTTPConnection',return_value=connection), \
              patch('kobra_lan.pairing.observe_fingerprint',return_value=pin), \
              patch('kobra_lan.pairing.MQTT',ReadOnlyMQTT), patch('kobra_lan.printer.MQTT',ReadOnlyMQTT):

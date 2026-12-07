@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import time
 
+from . import fs
 from .config import ProtocolError
 from .mqtt import MQTT, mqtt_failure_exit_code, validate_delete_filename
 from .printer import list_files, payload_data, sanitized
@@ -34,7 +35,7 @@ class DeleteUncertain(ProtocolError):
 
 def _receipts(directory_fd):
     try:
-        names = os.listdir(directory_fd)
+        names = fs.listdir_entries(directory_fd)
     except OSError:
         return
     for name in names:
@@ -88,7 +89,7 @@ def summarize_local_state(device_fd, state_dir, device_prefix, filename):
                 for key, record in _receipts(starts_fd)
             )
         finally:
-            os.close(starts_fd)
+            starts_fd.close()
     return {"preserved": True, "matching_upload_receipts": uploads, "matching_start_receipts": starts}
 
 

@@ -23,7 +23,7 @@ SYNTHETIC_HOSTILE_URL = "https://example.test/?token=SYNTHETIC_PRIVATE"
 
 MODULES = {f"kobra_lan/{name}.py" for name in
            ("__init__", "camera", "cli", "cli_output", "completions", "config", "control", "delete_file", "discovery",
-            "filaments", "jobs", "light", "mqtt", "previews", "printer", "qualification", "start", "upload",
+            "filaments", "fs", "jobs", "light", "mqtt", "previews", "printer", "qualification", "start", "upload",
             "provisioning", "pairing", "profiles", "diagnostics", "watch")}
 DOCS = {
     "README.md", "LICENSE", "NOTICE.md", "CHANGELOG.md", "ROADMAP.md", "CONTRIBUTING.md",
@@ -73,6 +73,24 @@ def check_wheel(path, version):
         assert "kobra-lan = kobra_lan.cli:main" in archive.read(prefix + ENTRY_POINTS_FILE).decode()
 
 
+def venv_executable(venv_dir, name):
+    """Resolve an executable inside a virtual environment on POSIX or Windows."""
+    if os.name == "nt":
+        return venv_dir / "Scripts" / f"{name}.exe"
+    return venv_dir / "bin" / name
+
+
+def isolated_home_env(base_env, home_dir):
+    """Build an environment whose Path.home() resolves strictly to home_dir across OSes."""
+    home_str = str(home_dir)
+    env = dict(base_env, HOME=home_str)
+    if os.name == "nt":
+        env["USERPROFILE"] = home_str
+        env.pop("HOMEDRIVE", None)
+        env.pop("HOMEPATH", None)
+    return env
+
+
 def install_runtime(python, output, wheelhouse, env, requirements=RUNTIME_LOCK):
     """Install the hash-verified locked wheel closure without executing sdists."""
     if wheelhouse is None:
@@ -104,13 +122,13 @@ def main():
     wheel = next(output.glob("*.whl"))
     check_wheel(wheel, version)
     venv.EnvBuilder(with_pip=True).create(output / "venv")
-    python = output / "venv/bin/python"
+    python = venv_executable(output / "venv", "python")
     # Provision runtime requirements during build preparation, before offline probes.
     install_runtime(python, output, args.wheelhouse, env)
     subprocess.run([str(python), "-m", "pip", "install", "--no-deps", "--no-index", str(wheel)], check=True, env=env)
     outside = output / "outside"
     outside.mkdir()
-    command = output / "venv/bin/kobra-lan"
+    command = venv_executable(output / "venv", "kobra-lan")
     assert subprocess.check_output([str(command), "--version"], cwd=outside, env=env, text=True).strip() == version
     assert subprocess.check_output([str(python), "-c", "import importlib.metadata as m; print(m.version('kobra-lan-cli'))"],
                                    cwd=outside, env=env, text=True).strip() == version
@@ -137,7 +155,7 @@ def main():
             assert json.loads(failure.stdout)["error"]["code"] == "invalid_arguments"
     empty_home = outside / "empty-home"
     empty_home.mkdir()
-    probe_env = dict(env, HOME=str(empty_home))
+    probe_env = isolated_home_env(env, empty_home)
     printer_help = subprocess.check_output([str(command), "printer", "--help"],
                                            cwd=outside, env=probe_env, text=True)
     assert "discover" in printer_help

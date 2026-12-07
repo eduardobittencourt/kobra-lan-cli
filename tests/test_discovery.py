@@ -1,4 +1,5 @@
 """Offline unit tests for strictly read-only SSDP LAN printer discovery."""
+import select
 import socket
 import unittest
 
@@ -338,6 +339,23 @@ class DiscoverPrintersTests(unittest.TestCase):
                 monotonic=clock,
             )
         self.assertTrue(sock.closed)
+
+
+    def test_local_udp_socket_sendto_implicitly_binds_for_select(self):
+        # Verify a real non-blocking UDP socket bound implicitly via sendto (and explicitly on loopback) works with select.
+        receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        try:
+            receiver.bind(("127.0.0.1", 0))
+            port = receiver.getsockname()[1]
+            sender.setblocking(False)
+            sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, d.SSDP_MULTICAST_TTL)
+            sender.sendto(b"probe", ("127.0.0.1", port))
+            ready, _, _ = select.select([sender], [], [], 0.0)
+            self.assertEqual(ready, [])
+        finally:
+            sender.close()
+            receiver.close()
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+from _fs_helpers import make_private_dir, restore_private, set_permissive, write_private_text
 from kobra_lan import diagnostics as d
 from kobra_lan.cli import main
 from kobra_lan.mqtt import MQTT, MQTTFailure
@@ -75,7 +76,8 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual([c['status'] for c in report['result']['checks']],['failed','failed']+['skipped']*6)
         self.assertNotIn('secret',json.dumps(report))
         fixture(self.registry.path('bancada'))
-        self.registry.path('bancada').chmod(0o644)
+        set_permissive(self.registry.path('bancada'), is_dir=False)
+        self.addCleanup(restore_private, self.registry.path('bancada'), is_dir=False)
         with patch.object(d.socket,'create_connection') as network:
             self.assertEqual(d.diagnose(self.registry)[1],3)
         network.assert_not_called()
@@ -310,18 +312,15 @@ sys.exit(main(['--json', '--config', '/nonexistent-synthetic/config.json', 'doct
 
         with self.registry.lock():
             path = self.registry.reserve('kobra-s1')
-            stage = path.parent / ('.pair-' + 'c' * 32)
-            stage.mkdir(mode=0o700, exist_ok=True)
+            stage = make_private_dir(path.parent / ('.pair-' + 'c' * 32))
             for fname in ('client.crt', 'client.key'):
-                (stage / fname).write_text('synthetic-' + fname)
-                (stage / fname).chmod(0o600)
+                write_private_text(stage / fname, 'synthetic-' + fname)
             cfg = Config(
                 '192.0.2.25', 20025, 'SyntheticS1', 'secret-user', 'secret-password',
                 str(stage / 'client.crt'), str(stage / 'client.key'), 'c' * 64,
                 qualification_tier='experimental_readonly',
             )
-            path.write_text(json.dumps(asdict(cfg)))
-            path.chmod(0o600)
+            write_private_text(path, json.dumps(asdict(cfg)))
             self.registry.register('kobra-s1', '2.5.3.1')
 
         s1_info = {

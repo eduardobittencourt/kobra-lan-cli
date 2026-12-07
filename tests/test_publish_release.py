@@ -77,7 +77,7 @@ class PublicationTests(unittest.TestCase):
         self.filename = 'kobra-lan-cli_0.2.1-1_all.deb'
         (self.root / self.filename).write_bytes(b'synthetic package bytes')
         self.digest = hashlib.sha256((self.root / self.filename).read_bytes()).hexdigest()
-        (self.root / 'SHA256SUMS').write_text(f'{self.digest}  {self.filename}\n')
+        (self.root / 'SHA256SUMS').write_bytes(f'{self.digest}  {self.filename}\n'.encode('utf-8'))
         (self.root / 'proofs').mkdir()
         for name, distro in (("debian13", "debian:13"), ("ubuntu2404", "ubuntu:24.04")):
             (self.root / 'proofs' / f'{name}.json').write_text(json.dumps(

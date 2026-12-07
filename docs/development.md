@@ -13,20 +13,26 @@ uv run --locked coverage report
 With `/usr/bin/python3` 3.11 or newer and `python3-cryptography` already installed on Linux, use
 `/usr/bin/python3 -m unittest discover -s tests -v`. On macOS (`arm64`), use Python `>=3.11`
 via `uv sync --locked` or an isolated virtual environment (Apple's `/usr/bin/python3` is 3.9);
-optional `ffmpeg` on `PATH` is needed only if running live `camera snapshot` commands.
-See [macOS installation](releases.md#macos-arm64-source-and-wheel-installation) for setup details.
+on Windows (`amd64`), use Python `>=3.11` via `uv sync --locked` (`.venv\Scripts\python.exe -m unittest discover -s tests -v`)
+or an isolated virtual environment. Optional `ffmpeg` on `PATH` is needed only if running live
+`camera snapshot` commands. See [macOS installation](releases.md#macos-arm64-source-and-wheel-installation)
+and [Windows installation](releases.md#windows-amd64-source-and-wheel-installation) for setup details.
 
 The original 28 offline application tests cover multipart preservation, MQTT framing, TLS pinning, response correlation, hashes, dry runs, existing files, busy state, slot/material mapping, reviewed plans, scoped hardware qualification, upload receipts, ACK versus confirmation, and timeouts without replay. Additional release tests cover version rejection, draft recovery, acceptance gates and asset verification. Automated tests never access real printers.
 
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the full contribution workflow.
 
-CI also runs a dedicated macOS (`macos-latest`, `arm64`) offline job covering
-`ruff`, `sh -n kobra-lan`, `./kobra-lan --version`, the locked offline unit
-suite with non-skipping native `zsh` completion verification, and
-`scripts/check_python.py` outside-checkout wheel/sdist acceptance against
-hash-locked `requirements-runtime.txt` wheels. On Linux, CI also instruments the
-existing Python archive and Debian build/content gates.
+CI also runs dedicated macOS (`macos-latest`, `arm64`) and Windows (`windows-latest`,
+`amd64`, Python `3.12`) offline jobs. The macOS job covers `ruff`, `sh -n kobra-lan`,
+`./kobra-lan --version`, the locked offline unit suite with non-skipping native `zsh`
+completion verification, and `scripts/check_python.py` outside-checkout wheel/sdist
+acceptance against hash-locked `requirements-runtime.txt` wheels. The Windows job covers
+`ruff`, the full locked offline unit suite (including Windows protected DACL, NTFS
+junction/reparse-point refusal, `LockFileEx` contention, and `O_BINARY` binary output
+checks), and `scripts/check_python.py` outside-checkout wheel/sdist acceptance against
+the hash-locked `win_amd64` wheels in `requirements-runtime.txt`. On Linux, CI also
+instruments the existing Python archive and Debian build/content gates.
 The build container installs the hash-locked dev wheels into an isolated tooling
 directory; those tools are not packaged or installed in application acceptance
 environments. Sonar imports unit `coverage.xml` and `build-coverage.xml` from the

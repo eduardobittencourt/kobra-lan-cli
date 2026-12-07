@@ -218,3 +218,48 @@ jobs:
             --requirement requirements-runtime.txt --dest build/runtime-wheels
           build/python-builder/bin/python scripts/check_python.py build/python-acceptance \
             --wheelhouse build/runtime-wheels
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.13.5'
+      - name: Prepare locked runtime dependencies (Python 3.12 amd64)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          uv python install 3.12
+          uv sync --locked --python 3.12 --no-build --no-install-project
+      - name: Lint
+        run: .venv\Scripts\ruff.exe check kobra_lan scripts tests
+      - name: Offline tests with coverage (no printer access)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          .venv\Scripts\coverage.exe run -m unittest discover -s tests -v
+          New-Item -ItemType Directory -Force -Path build\windows-coverage | Out-Null
+          .venv\Scripts\coverage.exe xml -o build\windows-coverage\windows-coverage.xml
+          .venv\Scripts\python.exe -c "from pathlib import Path; import xml.etree.ElementTree as ET; p = Path('build/windows-coverage/windows-coverage.xml'); tree = ET.parse(p); root = tree.getroot(); bs = chr(92); [setattr(el, 'text', el.text.replace(bs, '/')) for el in root.findall('./sources/source') if el.text]; [el.set('filename', el.get('filename').replace(bs, '/')) for el in root.iter('class') if el.get('filename')]; tree.write(p, encoding='utf-8', xml_declaration=True)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-coverage-${{ github.run_id }}
+          overwrite: true
+          path: build/windows-coverage/windows-coverage.xml
+          if-no-files-found: error
+          retention-days: 7
+      - name: Outside-checkout Python archive and wheel acceptance
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $basePython = (uv python find 3.12).Trim()
+          & $basePython -m venv build\python-builder
+          build\python-builder\Scripts\python.exe -m pip install --only-binary=:all: build
+          build\python-builder\Scripts\python.exe -m pip download --require-hashes --only-binary=:all: `
+            --requirement requirements-runtime.txt --dest build\runtime-wheels
+          build\python-builder\Scripts\python.exe scripts\check_python.py build\python-acceptance `
+            --wheelhouse build\runtime-wheels

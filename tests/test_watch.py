@@ -3,7 +3,6 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
-import os
 from pathlib import Path
 import socket
 import stat
@@ -11,11 +10,14 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
+from kobra_lan import fs
 from kobra_lan.cli import main
 from kobra_lan.config import ProtocolError
 from kobra_lan.mqtt import MQTT, MQTTClosed, MQTTFailure, MQTTIOFailure, packet, string
 from kobra_lan.profiles import Registry
 from kobra_lan.watch import WatchProgress, observe
+from _fs_helpers import (create_dir_link, is_dir_link, make_private_dir,
+                         remove_dir_link, restore_private, set_permissive, write_private_bytes, write_private_text)
 from test_client import config
 from test_diagnostics import INFO
 from test_profiles import fixture
@@ -723,8 +725,14 @@ class WatchCliTests(unittest.TestCase):
         digest = hashlib.sha256(b"SyntheticDefault").hexdigest()
         obs_dir = self.state_dir / "observations" / digest[:16]
         obs_file = obs_dir / f"{obs_id}.json"
-        self.assertEqual(stat.S_IMODE(obs_dir.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(obs_file.stat().st_mode), 0o600)
+        if fs.IS_WINDOWS:
+            self.assertTrue(fs.is_dacl_protected(obs_dir))
+            self.assertTrue(fs._win_is_private_acl(obs_dir))
+            self.assertTrue(fs.is_dacl_protected(obs_file))
+            self.assertTrue(fs._win_is_private_acl(obs_file))
+        else:
+            self.assertEqual(stat.S_IMODE(obs_dir.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(obs_file.stat().st_mode), 0o600)
         saved = json.loads(obs_file.read_text())
         self.assertEqual(saved, {
             "version": 1,
@@ -778,10 +786,8 @@ class WatchCliTests(unittest.TestCase):
 
     def test_active_job_exits_persist_sanitized_records_without_touching_existing_state(self):
         digest = hashlib.sha256(b"SyntheticDefault").hexdigest()
-        upload_dir = self.state_dir / digest[:16]
-        starts_dir = self.state_dir / "starts" / digest[:16]
-        upload_dir.mkdir(parents=True, mode=0o700)
-        starts_dir.mkdir(parents=True, mode=0o700)
+        upload_dir = make_private_dir(self.state_dir / digest[:16])
+        starts_dir = make_private_dir(self.state_dir / "starts" / digest[:16])
         existing_files = [
             upload_dir / ("a" * 64 + ".attempt"),
             upload_dir / ("a" * 64 + ".json"),
@@ -789,8 +795,7 @@ class WatchCliTests(unittest.TestCase):
             starts_dir / ("a" * 64 + ".json"),
         ]
         for path in existing_files:
-            path.write_bytes(b'{"synthetic":true}\n')
-            path.chmod(0o600)
+            write_private_bytes(path, b'{"synthetic":true}\n')
         preserved = {
             path: (stat.S_IMODE(path.stat().st_mode), path.read_bytes())
             for path in [*existing_files, *(p for p in (self.root / "private").rglob("*") if p.is_file())]
@@ -833,7 +838,11 @@ class WatchCliTests(unittest.TestCase):
                 obs_id = envelope["result"]["observation_id"]
                 obs_path = self.state_dir / "observations" / digest[:16] / f"{obs_id}.json"
                 raw_text = obs_path.read_text()
-                self.assertEqual(stat.S_IMODE(obs_path.stat().st_mode), 0o600)
+                if fs.IS_WINDOWS:
+                    self.assertTrue(fs.is_dacl_protected(obs_path))
+                    self.assertTrue(fs._win_is_private_acl(obs_path))
+                else:
+                    self.assertEqual(stat.S_IMODE(obs_path.stat().st_mode), 0o600)
                 for forbidden in ("SYNTHETIC_TOKEN", "SYNTHETIC_SECRET", "SYNTHETIC_RAW_TELEMETRY", "BEGIN PRIVATE KEY"):
                     self.assertNotIn(forbidden, raw_text)
                 saved = json.loads(raw_text)
@@ -869,32 +878,33 @@ class WatchCliTests(unittest.TestCase):
 
     def test_unsafe_observation_directory_preserves_watch_result(self):
         digest = hashlib.sha256(b"SyntheticDefault").hexdigest()
-        obs_parent = self.state_dir / "observations"
-        obs_parent.mkdir(parents=True, mode=0o700)
+        obs_parent = make_private_dir(self.state_dir / "observations")
         device_dir = obs_parent / digest[:16]
-        decoy = self.root / "decoy"
-        decoy.mkdir(mode=0o700)
+        decoy = make_private_dir(self.root / "decoy")
 
-        # Case 1: symlinked device observation directory
-        os.symlink(decoy, device_dir)
-        self.client.query.side_effect = [
-            {"data": {**PRINTING, "deviceId": "SyntheticDefault"}},
-            {"data": {**INFO, "deviceId": "SyntheticDefault", "state": "free", "project": None}},
-        ]
-        rendered, _ = self.invoke(["--json", "print", "watch"], 0, return_stderr=True)
-        envelope = json.loads(rendered)
-        self.assertTrue(envelope["ok"])
-        self.assertEqual(envelope["result"]["outcome"], "unknown")
-        self.assertEqual(envelope["result"]["reason"], "job_disappeared")
-        self.assertFalse(envelope["result"]["observation_recorded"])
-        self.assertNotIn("observation_id", envelope["result"])
-        self.assertTrue(device_dir.is_symlink())
-        self.assertEqual(list(decoy.iterdir()), [])
-        device_dir.unlink()
+        # Case 1: symlinked/junctioned device observation directory
+        create_dir_link(device_dir, decoy)
+        try:
+            self.client.query.side_effect = [
+                {"data": {**PRINTING, "deviceId": "SyntheticDefault"}},
+                {"data": {**INFO, "deviceId": "SyntheticDefault", "state": "free", "project": None}},
+            ]
+            rendered, _ = self.invoke(["--json", "print", "watch"], 0, return_stderr=True)
+            envelope = json.loads(rendered)
+            self.assertTrue(envelope["ok"])
+            self.assertEqual(envelope["result"]["outcome"], "unknown")
+            self.assertEqual(envelope["result"]["reason"], "job_disappeared")
+            self.assertFalse(envelope["result"]["observation_recorded"])
+            self.assertNotIn("observation_id", envelope["result"])
+            self.assertTrue(is_dir_link(device_dir))
+            self.assertEqual(list(decoy.iterdir()), [])
+        finally:
+            remove_dir_link(device_dir)
 
-        # Case 2: non-private (0755) device observation directory across normal stop and interrupt
+        # Case 2: non-private device observation directory across normal stop and interrupt
         device_dir.mkdir(mode=0o755)
-        device_dir.chmod(0o755)
+        set_permissive(device_dir, is_dir=True)
+        self.addCleanup(restore_private, device_dir, is_dir=True)
         for second, expected_exit, expected_reason in (
             ({"data": {**INFO, "deviceId": "SyntheticDefault", "state": "free", "project": None}}, 0, "job_disappeared"),
             (KeyboardInterrupt(), 130, "interrupted"),
@@ -907,7 +917,8 @@ class WatchCliTests(unittest.TestCase):
                 self.assertEqual(envelope["result"]["reason"], expected_reason)
                 self.assertFalse(envelope["result"]["observation_recorded"])
                 self.assertNotIn("observation_id", envelope["result"])
-                self.assertEqual(stat.S_IMODE(device_dir.stat().st_mode), 0o755)
+                if not fs.IS_WINDOWS:
+                    self.assertEqual(stat.S_IMODE(device_dir.stat().st_mode), 0o755)
                 self.assertEqual(list(device_dir.iterdir()), [])
 
     def test_interrupt_after_initial_record_reuses_single_observation_id(self):
@@ -1310,18 +1321,15 @@ class WatchCliTests(unittest.TestCase):
 
         with self.registry.lock():
             path = self.registry.reserve("kobra-3")
-            stage = path.parent / (".pair-" + "d" * 32)
-            stage.mkdir(mode=0o700, exist_ok=True)
+            stage = make_private_dir(path.parent / (".pair-" + "d" * 32))
             for fname in ("client.crt", "client.key"):
-                (stage / fname).write_text("synthetic-" + fname)
-                (stage / fname).chmod(0o600)
+                write_private_text(stage / fname, "synthetic-" + fname)
             exp_cfg = Config(
                 "192.0.2.24", 20024, "SyntheticK3", "user", "pass",
                 str(stage / "client.crt"), str(stage / "client.key"), "d" * 64,
                 qualification_tier="experimental_readonly",
             )
-            path.write_text(json.dumps(asdict(exp_cfg)))
-            path.chmod(0o600)
+            write_private_text(path, json.dumps(asdict(exp_cfg)))
             self.registry.register("kobra-3", "2.3.5.3")
 
         k3_base = {

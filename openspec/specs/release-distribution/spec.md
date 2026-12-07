@@ -57,7 +57,7 @@ Published version contents SHALL NOT be overwritten by reruns. Release publicati
 - **THEN** it leaves the release and assets unchanged and explains that changed contents require a new version
 
 ### Requirement: Installation and release instructions
-Documentation SHALL explain version selection, tag creation, local builds, release recovery, checksum verification, `.deb` install/upgrade/removal, macOS `arm64` Python/wheel/venv installation, and development-symlink PATH precedence. It SHALL distinguish downloadable `.deb` assets, local macOS Python installs, and future channels (PyPI, Homebrew, hosted apt), keeping live setup migration separate.
+Documentation SHALL explain version selection, tag creation, local builds, release recovery, checksum verification, `.deb` install/upgrade/removal, macOS `arm64` Python/wheel/venv installation, Windows `amd64` Python/wheel/venv installation, and development-symlink PATH precedence. It SHALL distinguish downloadable `.deb` assets, local macOS and Windows Python installs, and future channels (standalone executables, PyPI, Homebrew, winget, hosted apt), keeping live setup migration separate.
 
 #### Scenario: Existing checkout installation
 - **WHEN** an operator follows package installation instructions with a user-local kobra-lan symlink already present
@@ -65,7 +65,11 @@ Documentation SHALL explain version selection, tag creation, local builds, relea
 
 #### Scenario: macOS source or wheel installation guidance
 - **WHEN** a macOS user consults the installation documentation
-- **THEN** the documentation provides concrete Python `>=3.11` venv/wheel/source setup steps, notes optional `ffmpeg` for `camera snapshot`, and states that Homebrew and PyPI channels are not yet published
+- **THEN** the documentation provides concrete Python `>=3.11` venv/wheel/source setup steps, notes optional `ffmpeg` for `camera snapshot`, and states that standalone executables, Homebrew, and PyPI channels are not yet published
+
+#### Scenario: Windows source or wheel installation guidance
+- **WHEN** a Windows user consults the installation documentation
+- **THEN** the documentation provides concrete Python `>=3.11` venv/wheel/source setup steps, notes default home-directory config/state locations and optional `ffmpeg` on `PATH` for `camera snapshot`, explains that Windows native support is offline-validated (live printer hardware runs from Windows remain untested), and states that standalone `.exe` release binaries, PyPI, and winget channels are not yet published
 
 ### Requirement: Qualified macOS Python installation and CI acceptance
 The project SHALL qualify macOS (`arm64`) for Python `>=3.11` source and wheel/venv installs without altering Debian `.deb` contracts or claiming PyPI/Homebrew availability. macOS CI SHALL run locked offline unit tests, launcher syntax checks, native `zsh` completion checks, and outside-checkout archive/wheel acceptance. `./kobra-lan` SHALL resolve symlinks portably and use `python3` from `PATH` (fallback `/usr/bin/python3`).
@@ -77,3 +81,14 @@ The project SHALL qualify macOS (`arm64`) for Python `>=3.11` source and wheel/v
 #### Scenario: Portable source checkout launcher on Linux and macOS
 - **WHEN** `./kobra-lan` is invoked directly or through a symlink on macOS or Linux with Python `>=3.11` on `PATH`
 - **THEN** it resolves the repository directory without GNU-only flags and executes `kobra_lan.cli` using the resolved `python3` interpreter while Debian's packaged `/usr/bin/kobra-lan` continues to target `/usr/bin/python3`
+
+### Requirement: Qualified Windows Python installation and CI acceptance
+The project SHALL qualify Windows (`amd64`) for Python `>=3.11` source and wheel/venv installs without altering Debian `.deb` or macOS contracts and without claiming standalone binary, PyPI, or winget availability yet. Windows CI SHALL run lint, locked offline unit tests (including Windows private-DACL, reparse-point, OS file-locking, and binary-output integrity checks), and outside-checkout archive/wheel acceptance against hash-locked `requirements-runtime.txt` (`win_amd64` wheels).
+
+#### Scenario: Windows CI offline unit and wheel installation acceptance
+- **WHEN** the package-checks workflow runs on Windows (`amd64`)
+- **THEN** `ruff`, the locked offline unit suite, and outside-checkout sdist/wheel build and runtime-locked installation probes (`Scripts/python.exe` and `Scripts/kobra-lan.exe` with isolated `USERPROFILE`) pass with zero network printer access
+
+#### Scenario: Binary image outputs remain intact on Windows
+- **WHEN** `files preview` or `camera snapshot` writes PNG or JPEG output atomically on Windows
+- **THEN** binary file handles prevent newline/EOF translation, reject symlinks and NTFS junctions in output parents or destinations (including with `--overwrite`), reject unexpected overwrite, and preserve exact image bytes

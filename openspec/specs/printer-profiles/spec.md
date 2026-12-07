@@ -85,7 +85,7 @@ Removing the default SHALL persist null. Commands without a target SHALL then re
 - **THEN** no target is implicitly selected and other managed profiles remain available for deliberate selection
 
 ### Requirement: Private crash-safe profile management
-Profile storage SHALL use user-owned private directories and files, reject unsafe names and symlink destinations, prevent replacement, serialize local mutations, and preserve shared or active files on removal. On macOS (`darwin`), strict non-symlink traversal SHALL permit only verified root-owned OS aliases (`/var` → `/private/var`, `/tmp` → `/private/tmp`) while rejecting all user or managed symlinks.
+Profile storage SHALL use private user-owned paths, reject unsafe names and symlinks, prevent replacement, serialize mutations, and preserve shared or active files on removal. On macOS, traversal SHALL allow only verified root-owned `/var` and `/tmp` aliases. On Windows, storage SHALL default under `Path.home()`, reject symlinks and NTFS reparse points, enforce protected owner DACLs, serialize mutations with OS locks, and store POSIX-style `owned_files` paths.
 
 #### Scenario: Unsafe destination or concurrent writers
 - **WHEN** a profile name escapes its storage root, a destination is a symlink or two writers contend for the same name
@@ -102,6 +102,14 @@ Profile storage SHALL use user-owned private directories and files, reject unsaf
 #### Scenario: User-controlled symlink below macOS system alias
 - **WHEN** a managed profile root, device state directory, or target file under `/var` or `/tmp` on macOS contains a user-controlled symlink
 - **THEN** traversal rejects the path without following the symlink and without mutating files
+
+#### Scenario: Windows private storage enforces protected DACLs and rejects reparse points
+- **WHEN** profile or state operations on Windows create or access managed directories and files, or encounter a symlink, NTFS directory junction, or overly permissive DACL (for example granting access to `Users`, `Everyone`, or `Authenticated Users`)
+- **THEN** created managed directories and files receive protected current-user/token-owner DACLs, reparse points and permissive ACLs are rejected safely without following targets or mutating managed data, and `owned_files` records canonical forward-slash relative paths
+
+#### Scenario: Windows concurrent registry and device locks serialize mutations
+- **WHEN** two processes or callers on Windows concurrently acquire a profile registry lock or per-device mutation lock (`.device.lock`)
+- **THEN** non-blocking OS locks serialize exclusive writers against readers and other writers, failing safely without duplicating network operations or corrupting local state
 
 ### Requirement: Preserve device-based duplicate protection
 Profile names and default changes SHALL NOT change receipt or attempt identities. Existing `--state-dir` behavior and device-based state paths SHALL remain compatible. Removal and re-pairing SHALL preserve operational markers, including uncertain outcomes.
