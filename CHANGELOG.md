@@ -95,8 +95,8 @@
     `20028` Kobra 4, and `20029` Kobra S1 Max), accepting valid printable ASCII
     firmware strings, forcing every `hardware_*_validated` flag to `false`, and
     blocking all mutating commands (`light on|off`, `files upload|delete`,
-    `print plan|start|pause|resume|cancel`, and camera `startCapture` fallback)
-    with exit `2`.
+    `print plan|start|pause|resume|cancel`) with exit `2`, while refusing the
+    camera `startCapture` fallback with exit `3` (`operation_failed`).
   - Add opt-in `printer pair --experimental-model` (requiring explicit
     experimental read-only consent during TLS fingerprint confirmation and
     persisting `qualification_tier: "experimental_readonly"` while leaving
