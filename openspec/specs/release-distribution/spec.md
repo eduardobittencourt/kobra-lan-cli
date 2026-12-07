@@ -87,7 +87,7 @@ The project SHALL qualify macOS (`arm64`) for Python `>=3.11` source and wheel/v
 - **THEN** it resolves the repository directory without GNU-only flags and executes `kobra_lan.cli` using the resolved `python3` interpreter while Debian's packaged `/usr/bin/kobra-lan` continues to target `/usr/bin/python3`
 
 ### Requirement: Qualified Windows Python installation and CI acceptance
-The project SHALL qualify Windows (`amd64`) for Python `>=3.11` source and wheel/venv installs without altering Debian `.deb` or macOS contracts and without claiming standalone binary, PyPI, or winget availability yet. Windows CI SHALL run lint, locked offline unit tests (including Windows private-DACL, reparse-point, OS file-locking, and binary-output integrity checks), and outside-checkout archive/wheel acceptance against hash-locked `requirements-runtime.txt` (`win_amd64` wheels).
+The project SHALL qualify Windows (`amd64`) for Python `>=3.11` source and wheel/venv installs without altering Debian `.deb` or macOS contracts and without claiming PyPI or winget availability yet. Windows CI SHALL run lint, locked offline unit tests (including Windows private-DACL, reparse-point, OS file-locking, and binary-output integrity checks), and outside-checkout archive/wheel acceptance against hash-locked `requirements-runtime.txt` (`win_amd64` wheels).
 
 #### Scenario: Windows CI offline unit and wheel installation acceptance
 - **WHEN** the package-checks workflow runs on Windows (`amd64`)

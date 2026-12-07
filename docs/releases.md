@@ -276,6 +276,16 @@ python3 scripts/accept_binary.py build/binary/kobra-lan-cli_<VERSION>_<target>.t
   --target <target> --report build/binary/<target>.json
 ```
 
+On Intel macOS (`macos_x86_64`), upstream `cryptography>=49` no longer ships
+prebuilt macOS `x86_64` wheels, so omit `--no-build` and compile the
+hash-verified locked `cryptography` sdist against Homebrew OpenSSL 3 with
+static linking (matching CI):
+
+```sh
+OPENSSL_DIR="$(brew --prefix openssl@3)" OPENSSL_STATIC=1 \
+  UV_PROJECT_ENVIRONMENT=build/packaging-venv uv sync --locked --no-default-groups --group packaging --no-install-project
+```
+
 On Linux with Docker available, pass `--docker-image debian:12-slim` to
 `scripts/accept_binary.py` to execute the extracted binary inside a Python-free
 container with `--network none`. On Windows, invoke

@@ -362,6 +362,29 @@ class ProofAndIsolationTests(unittest.TestCase):
                 target_name="linux_amd64",
             )
 
+    def test_report_aliasing_archive_rejected_before_overwrite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = get_target("linux_amd64")
+            fake_bin = root / "kobra-lan"
+            fake_bin.write_bytes(b"ELF-synthetic")
+            archive = package_archive(fake_bin, target, VERSION, root / "dist", root=ROOT, epoch=EPOCH)
+            original_bytes = archive.read_bytes()
+
+            with self.assertRaisesRegex(ValueError, "aliases the input archive"):
+                accept_binary(archive, VERSION, target_name="linux_amd64", report=archive)
+            self.assertEqual(archive.read_bytes(), original_bytes)
+
+            hardlink = root / "dist" / "alias-proof.json"
+            os.link(archive, hardlink)
+            with self.assertRaisesRegex(ValueError, "aliases the input archive"):
+                accept_binary(archive, VERSION, target_name="linux_amd64", report=hardlink)
+            self.assertEqual(archive.read_bytes(), original_bytes)
+
+    def test_require_helper_enforces_checks_without_bare_assert(self):
+        with self.assertRaisesRegex(ValueError, "synthetic probe failure"):
+            accept_mod._require(False, "synthetic probe failure")
+
 
 class EndToEndMockedFlowTests(unittest.TestCase):
     def setUp(self):

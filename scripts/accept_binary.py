@@ -190,13 +190,18 @@ def inspect_archive(archive_path: Path, target: BinaryTarget, version: str, *, r
     return digest
 
 
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
+
+
 def _extract_tar(archive_path: Path, dest_dir: Path, exe_member: str) -> None:
     with tarfile.open(archive_path, mode="r:gz") as archive:
         for member in archive.getmembers():
             out = dest_dir / PurePosixPath(member.name)
             out.parent.mkdir(parents=True, exist_ok=True)
             handle = archive.extractfile(member)
-            assert handle is not None
+            _require(handle is not None, f"Unable to extract tar member: {member.name!r}")
             out.write_bytes(handle.read())
             if os.name != "nt":
                 out.chmod(0o755 if member.name == exe_member else 0o644)
@@ -230,7 +235,7 @@ def extract_archive(
     else:
         _extract_zip(archive_path, dest_dir, exe_member)
     exe_path = dest_dir / stem / target.executable
-    assert exe_path.is_file()
+    _require(exe_path.is_file(), f"Extracted executable missing: {exe_path}")
     return digest, exe_path
 
 
@@ -315,29 +320,45 @@ def _assert_container_python_free(docker_image: str) -> None:
 
 
 def _check_help_surfaces(probe) -> None:
-    assert "usage:" in probe(HELP_FLAG)
-    assert "--trust-sha256" in probe("printer", "pair", HELP_FLAG)
+    root_help = probe(HELP_FLAG)
+    _require("usage:" in root_help, "Root --help missing usage line")
+    _require("doctor" in root_help, "Root --help missing doctor subcommand")
+    _require("--trust-sha256" in probe("printer", "pair", HELP_FLAG), "printer pair --help missing --trust-sha256")
     discover_help = probe("printer", "discover", HELP_FLAG)
-    assert all(flag in discover_help for flag in ("--timeout", "--interface", "ac:3dprinter:fdm"))
-    assert "doctor" in probe(HELP_FLAG)
-    assert "usage:" in probe("doctor", HELP_FLAG)
-    assert "onboard" in probe("slots", "list", HELP_FLAG).lower()
+    _require(
+        all(flag in discover_help for flag in ("--timeout", "--interface", "ac:3dprinter:fdm")),
+        "printer discover --help missing expected flags",
+    )
+    _require("usage:" in probe("doctor", HELP_FLAG), "doctor --help missing usage line")
+    _require("onboard" in probe("slots", "list", HELP_FLAG).lower(), "slots list --help missing onboard description")
     light_help = probe("light", HELP_FLAG)
-    assert all(word in light_help for word in ("status", "on", "off"))
+    _require(all(word in light_help for word in ("status", "on", "off")), "light --help missing subcommands")
     for action in ("status", "on", "off"):
-        assert "hardware_light_validated" in probe("light", action, HELP_FLAG)
+        _require(
+            "hardware_light_validated" in probe("light", action, HELP_FLAG),
+            f"light {action} --help missing hardware_light_validated",
+        )
     camera_help = probe("camera", HELP_FLAG)
-    assert all(word in camera_help for word in ("status", "snapshot", "pipe"))
-    assert all(flag in probe("camera", "snapshot", HELP_FLAG) for flag in ("--output", "--timeout", "--overwrite"))
-    assert all(flag in probe("camera", "pipe", HELP_FLAG) for flag in ("--timeout", "--max-bytes"))
+    _require(all(word in camera_help for word in ("status", "snapshot", "pipe")), "camera --help missing subcommands")
+    _require(
+        all(flag in probe("camera", "snapshot", HELP_FLAG) for flag in ("--output", "--timeout", "--overwrite")),
+        "camera snapshot --help missing expected flags",
+    )
+    _require(
+        all(flag in probe("camera", "pipe", HELP_FLAG) for flag in ("--timeout", "--max-bytes")),
+        "camera pipe --help missing expected flags",
+    )
     files_help = probe("files", HELP_FLAG)
-    assert "preview" in files_help and "delete" in files_help
-    assert "--execute" in probe("files", "delete", HELP_FLAG)
+    _require("preview" in files_help and "delete" in files_help, "files --help missing preview/delete")
+    _require("--execute" in probe("files", "delete", HELP_FLAG), "files delete --help missing --execute")
     print_help = probe("print", HELP_FLAG)
-    assert all(word in print_help for word in ("plan", "start", "watch", "pause", "resume", "cancel"))
-    assert "--slot-map PAINT_INDEX=SLOT" in probe("print", "plan", HELP_FLAG)
+    _require(
+        all(word in print_help for word in ("plan", "start", "watch", "pause", "resume", "cancel")),
+        "print --help missing lifecycle subcommands",
+    )
+    _require("--slot-map PAINT_INDEX=SLOT" in probe("print", "plan", HELP_FLAG), "print plan --help missing --slot-map")
     jobs_help = probe("jobs", HELP_FLAG)
-    assert "list" in jobs_help and "info" in jobs_help
+    _require("list" in jobs_help and "info" in jobs_help, "jobs --help missing list/info")
 
 
 def _run_offline_probes(
@@ -349,22 +370,26 @@ def _run_offline_probes(
     doctor_config_arg: str,
     empty_home: Path,
 ) -> None:
-    assert probe("--version").strip() == version
+    actual_version = probe("--version").strip()
+    _require(actual_version == version, f"--version returned {actual_version!r}; expected {version!r}")
     _check_help_surfaces(probe)
 
     text_inspect = probe("gcode", "inspect", gcode_arg)
-    assert "Sha256:" in text_inspect
+    _require("Sha256:" in text_inspect, "gcode inspect text output missing Sha256")
     json_inspect = json.loads(probe(JSON_FLAG, "gcode", "inspect", gcode_arg))
-    assert json_inspect["schema_version"] == 1
-    assert json_inspect["ok"] is True
-    assert json_inspect["result"]["layer_count"] == 1
-    assert json_inspect["result"]["sha256"] == hashlib.sha256(gcode_bytes).hexdigest()
-    assert json_inspect["result"]["starts_print"] is False
+    _require(json_inspect["schema_version"] == 1, "gcode inspect JSON schema_version mismatch")
+    _require(json_inspect["ok"] is True, "gcode inspect JSON did not succeed")
+    _require(json_inspect["result"]["layer_count"] == 1, "gcode inspect layer_count mismatch")
+    _require(
+        json_inspect["result"]["sha256"] == hashlib.sha256(gcode_bytes).hexdigest(),
+        "gcode inspect sha256 mismatch",
+    )
+    _require(json_inspect["result"]["starts_print"] is False, "gcode inspect starts_print must be False")
 
     printer_list_json = json.loads(probe(JSON_FLAG, "printer", "list"))
-    assert printer_list_json["schema_version"] == 1
-    assert printer_list_json["ok"] is True
-    assert printer_list_json["result"]["profiles"] == []
+    _require(printer_list_json["schema_version"] == 1, "printer list JSON schema_version mismatch")
+    _require(printer_list_json["ok"] is True, "printer list JSON did not succeed")
+    _require(printer_list_json["result"]["profiles"] == [], "printer list must be empty in isolated home")
     probe("printer", "list")
 
     for shell in ("bash", "zsh", "fish"):
@@ -392,23 +417,50 @@ def _run_offline_probes(
             ),
         ):
             output = probe(*mode, *command, code=2, quiet_stderr=True)
-            assert SYNTHETIC_PRIVATE_TOKEN not in output
+            _require(SYNTHETIC_PRIVATE_TOKEN not in output, f"Hostile token leaked in output for {command!r}")
             if mode:
-                assert json.loads(output)["error"]["code"] == INVALID_ARGS_CODE
+                _require(
+                    json.loads(output)["error"]["code"] == INVALID_ARGS_CODE,
+                    f"Expected {INVALID_ARGS_CODE} for {command!r}",
+                )
 
     pipe_json = json.loads(probe(JSON_FLAG, "camera", "pipe", code=2, quiet_stderr=True))
-    assert pipe_json["error"]["code"] == INVALID_ARGS_CODE
+    _require(pipe_json["error"]["code"] == INVALID_ARGS_CODE, "Expected invalid_arguments for --json camera pipe")
 
     doctor_stdout = probe(JSON_FLAG, "--config", doctor_config_arg, "doctor", code=3, quiet_stderr=True)
-    assert SYNTHETIC_DOCTOR_MARKER not in doctor_stdout
-    assert SYNTHETIC_DOCTOR_LABEL not in doctor_stdout
+    _require(SYNTHETIC_DOCTOR_MARKER not in doctor_stdout, "Synthetic doctor marker leaked in stdout")
+    _require(SYNTHETIC_DOCTOR_LABEL not in doctor_stdout, "Synthetic doctor label leaked in stdout")
     doctor_payload = json.loads(doctor_stdout)
-    assert doctor_payload["schema_version"] == 1
+    _require(doctor_payload["schema_version"] == 1, "doctor JSON schema_version mismatch")
     checks = doctor_payload["result"]["checks"]
-    assert checks[0]["stage"] == "configuration" and checks[0]["status"] == "passed", checks[0]
-    assert checks[1]["stage"] == "dependencies" and checks[1]["status"] == "passed", checks[1]
+    _require(
+        checks[0]["stage"] == "configuration" and checks[0]["status"] == "passed",
+        f"doctor configuration check failed: {checks[0]!r}",
+    )
+    _require(
+        checks[1]["stage"] == "dependencies" and checks[1]["status"] == "passed",
+        f"doctor dependencies check failed: {checks[1]!r}",
+    )
 
-    assert not list(empty_home.iterdir()), f"Binary wrote into isolated empty home: {list(empty_home.iterdir())}"
+    written = list(empty_home.iterdir())
+    _require(not written, f"Binary wrote into isolated empty home: {written}")
+
+
+def _check_probe_result(
+    result: subprocess.CompletedProcess[str],
+    arguments: tuple[str, ...],
+    *,
+    code: int,
+    quiet_stderr: bool,
+) -> str:
+    _require(
+        result.returncode == code,
+        f"Probe {arguments!r} exited {result.returncode} (expected {code}): "
+        f"stdout={result.stdout!r} stderr={result.stderr!r}",
+    )
+    if quiet_stderr:
+        _require(not result.stderr, f"Probe {arguments!r} wrote unexpected stderr: {result.stderr!r}")
+    return result.stdout
 
 
 def _make_docker_probe(work_root: Path, container_exe: str, docker_image: str):
@@ -437,10 +489,7 @@ def _make_docker_probe(work_root: Path, container_exe: str, docker_image: str):
             text=True,
             capture_output=True,
         )
-        assert result.returncode == code, (arguments, result.returncode, result.stdout, result.stderr)
-        if quiet_stderr:
-            assert not result.stderr, (arguments, result.stderr)
-        return result.stdout
+        return _check_probe_result(result, arguments, code=code, quiet_stderr=quiet_stderr)
 
     return probe
 
@@ -454,10 +503,7 @@ def _make_native_probe(exe_path: Path, outside: Path, probe_env: dict[str, str])
             text=True,
             capture_output=True,
         )
-        assert result.returncode == code, (arguments, result.returncode, result.stdout, result.stderr)
-        if quiet_stderr:
-            assert not result.stderr, (arguments, result.stderr)
-        return result.stdout
+        return _check_probe_result(result, arguments, code=code, quiet_stderr=quiet_stderr)
 
     return probe
 
@@ -482,6 +528,13 @@ def _resolve_safe_local_path(path: Path) -> Path:
     raise ValueError(f"Refusing path outside workspace or temporary directory: {path}")
 
 
+def _reject_aliased_report(resolved_archive: Path, resolved_report: Path) -> None:
+    if resolved_report == resolved_archive:
+        raise ValueError("Refusing --report path that aliases the input archive")
+    if resolved_report.exists() and resolved_archive.exists() and os.path.samefile(resolved_report, resolved_archive):
+        raise ValueError("Refusing --report path that aliases the input archive")
+
+
 def accept_binary(
     archive_path: Path,
     version: str,
@@ -502,10 +555,14 @@ def accept_binary(
         if resolved_image is None:
             allowed = ", ".join(sorted(ALLOWED_DOCKER_IMAGES))
             raise ValueError(f"Unsupported --docker-image {docker_image!r}; expected one of: {allowed}")
-        _assert_container_python_free(resolved_image)
 
     resolved_archive = _resolve_safe_local_path(archive_path)
     resolved_report = _resolve_safe_local_path(report) if report is not None else None
+    if resolved_report is not None:
+        _reject_aliased_report(resolved_archive, resolved_report)
+
+    if resolved_image is not None:
+        _assert_container_python_free(resolved_image)
 
     with tempfile.TemporaryDirectory(prefix=f"kobra-binary-accept-{target.name}-") as temporary:
         work_root = Path(temporary).resolve()
@@ -545,7 +602,8 @@ def accept_binary(
         )
 
         # Confirm the original archive was never modified.
-        assert hashlib.sha256(resolved_archive.read_bytes()).hexdigest() == digest
+        actual_digest = hashlib.sha256(resolved_archive.read_bytes()).hexdigest()
+        _require(actual_digest == digest, "Input archive changed during acceptance")
 
     proof = expected_proof(target, version, digest)
     if resolved_report is not None:
