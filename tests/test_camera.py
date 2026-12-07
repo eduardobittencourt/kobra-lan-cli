@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -17,7 +18,7 @@ import zlib
 
 from kobra_lan import camera, fs
 from kobra_lan.config import ProtocolError
-from _fs_helpers import create_file_symlink_or_none
+from _fs_helpers import create_dir_link, create_file_symlink_or_none, remove_dir_link
 
 SECRET_TOKEN = "T0kEnS3cR3t99"
 SYNTHETIC_FLV = b"FLV\x01\x01\x00\x00\x00\x09\x00\x00\x00\x00" + (b"\x09\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\x17\x00\x00\x00" * 16)
@@ -446,9 +447,8 @@ class CameraSnapshotAndPipeTests(unittest.TestCase):
         # Existing file (and symlink when supported) rejected without --overwrite before network.
         out_file.write_bytes(b"original")
         link_file = self.root / "link.jpg"
-        targets = [out_file]
-        if create_file_symlink_or_none(link_file, out_file):
-            targets.append(link_file)
+        link_created = create_file_symlink_or_none(link_file, out_file)
+        targets = [out_file] + ([link_file] if link_created else [])
         for target in targets:
             with self.subTest(target=target.name), \
                     patch("kobra_lan.camera.MQTT") as mqtt_mock, \
@@ -456,6 +456,31 @@ class CameraSnapshotAndPipeTests(unittest.TestCase):
                 with self.assertRaises(ProtocolError):
                     camera.camera_snapshot(cfg, target, overwrite=False)
                 mqtt_mock.assert_not_called()
+        if link_created:
+            with patch("kobra_lan.camera.MQTT") as mqtt_mock, \
+                    patch("kobra_lan.camera.shutil.which", return_value="/usr/bin/ffmpeg"):
+                with self.assertRaises(ProtocolError):
+                    camera.camera_snapshot(cfg, link_file, overwrite=True)
+                mqtt_mock.assert_not_called()
+            with fs.open_directory(self.root, create=False, require_private=False) as parent_handle:
+                fs.write_bytes_private_exclusive(parent_handle, "tmp-snap.jpg", b"new")
+                with self.assertRaises(ProtocolError):
+                    camera._publish_snapshot_at(parent_handle, "tmp-snap.jpg", link_file.name, overwrite=True)
+                fs.unlink_entry(parent_handle, "tmp-snap.jpg")
+        # Symlinked or Windows-junctioned parent directory is rejected before network.
+        real_parent = self.root / "real_parent"
+        real_parent.mkdir()
+        alias_parent = self.root / "alias_parent"
+        create_dir_link(alias_parent, real_parent)
+        self.addCleanup(remove_dir_link, alias_parent)
+        for overwrite_flag in (False, True):
+            with self.subTest(parent_link_overwrite=overwrite_flag), \
+                    patch("kobra_lan.camera.MQTT") as mqtt_mock, \
+                    patch("kobra_lan.camera.shutil.which", return_value="/usr/bin/ffmpeg"):
+                with self.assertRaises(ProtocolError):
+                    camera.camera_snapshot(cfg, alias_parent / "snap.jpg", overwrite=overwrite_flag)
+                mqtt_mock.assert_not_called()
+        self.assertEqual(list(real_parent.iterdir()), [])
         self.assertEqual(out_file.read_bytes(), b"original")
 
         # --overwrite replaces existing file atomically.
@@ -685,7 +710,30 @@ class CameraSnapshotAndPipeTests(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 3.0)
         self.assertFalse(out_file.exists())
 
-    @unittest.skipIf(fs.IS_WINDOWS, "POSIX non-blocking os.pipe select test")
+    def test_kill_ffmpeg_process_falls_back_when_taskkill_fails_or_times_out(self):
+        for failure in (
+            FileNotFoundError("taskkill missing"),
+            subprocess.TimeoutExpired(["taskkill"], 2),
+        ):
+            with self.subTest(failure=type(failure).__name__):
+                killed = []
+
+                class FakeProc:
+                    pid = 4321
+
+                    def poll(self):
+                        return None if not killed else -9
+
+                    def kill(self):
+                        killed.append(True)
+
+                proc = FakeProc()
+                with patch.object(camera.fs, "IS_WINDOWS", True), \
+                        patch("kobra_lan.camera.subprocess.run", side_effect=failure) as run_mock:
+                    camera._kill_ffmpeg_process(proc)
+                self.assertEqual(killed, [True])
+                self.assertEqual(run_mock.call_args.kwargs.get("timeout"), 2)
+
     def test_pipe_enforces_deadline_and_counts_partial_write_when_stdout_blocks(self):
         self.server.chunks = [SYNTHETIC_FLV[:16]] + [b"\x00" * 65536] * 32
         read_fd, write_fd = os.pipe()
@@ -698,12 +746,8 @@ class CameraSnapshotAndPipeTests(unittest.TestCase):
                     patch("kobra_lan.camera.CAMERA_STREAM_PORT", self.server.port):
                 result = camera.camera_pipe(cfg, writer, timeout=1)
             elapsed = time.monotonic() - t0
-            os.set_blocking(read_fd, False)
             while True:
-                try:
-                    part = os.read(read_fd, 65536)
-                except BlockingIOError:
-                    break
+                part = os.read(read_fd, 65536)
                 if not part:
                     break
                 drained.extend(part)

@@ -433,12 +433,29 @@ def _acquire_camera_stream(config, *, allow_start_capture=True, deadline=None):
         raise
 
 
+def _check_existing_snapshot_entry(parent_handle, name, *, overwrite):
+    try:
+        existing = fs.stat_entry(parent_handle, name)
+    except FileNotFoundError:
+        return
+    if fs.is_reparse_or_symlink(existing):
+        raise ProtocolError("Snapshot --output must not be a symbolic link")
+    if stat.S_ISDIR(existing.st_mode):
+        raise CameraArgumentError("Snapshot --output must be a file path, not a directory")
+    if not stat.S_ISREG(existing.st_mode):
+        raise ProtocolError("Snapshot --output must be a regular file")
+    if not overwrite:
+        raise ProtocolError("Snapshot output path already exists; pass --overwrite to replace it")
+
+
 def _resolve_snapshot_target(output_path):
-    """Validate and resolve snapshot parent directory and single safe filename."""
+    """Validate snapshot path and open its parent directory without following symlinks or junctions."""
     if not isinstance(output_path, (str, Path)) or not str(output_path).strip():
         raise CameraArgumentError("Snapshot --output must be a file path ending in .jpg, .jpeg, or .png")
     dest = Path(output_path)
-    if dest.exists() and dest.is_dir() and not dest.is_symlink():
+    if ".." in dest.parts:
+        raise CameraArgumentError("Snapshot --output must not contain parent-directory traversal ('..')")
+    if dest.exists() and dest.is_dir() and not fs.is_reparse_or_symlink(os.lstat(dest)):
         raise CameraArgumentError("Snapshot --output must be a file path, not a directory")
     image_format = SUPPORTED_SNAPSHOT_FORMATS.get(dest.suffix.lower())
     if image_format is None:
@@ -448,27 +465,21 @@ def _resolve_snapshot_target(output_path):
         not name
         or name in (".", "..")
         or os.path.basename(name) != name
-        or "/" in name
-        or "\\" in name
-        or "\x00" in name
+        or any(ch in name for ch in ("/", "\\", "\x00"))
     ):
         raise CameraArgumentError("Snapshot --output must end in .jpg, .jpeg, or .png")
     parent = dest.parent if str(dest.parent) else Path(".")
-    if not parent.is_dir():
-        raise ProtocolError("Snapshot output parent directory does not exist")
-    parent_real = os.path.realpath(parent)
-    resolved_candidate = os.path.abspath(os.path.join(parent_real, name))
-    parent_prefix = parent_real if parent_real.endswith(os.sep) else parent_real + os.sep
-    if not resolved_candidate.startswith(parent_prefix):
-        raise CameraArgumentError("Snapshot --output resolves outside its parent directory")
-    return dest, parent_real, name, image_format
+    parent_handle = fs.open_output_parent_nofollow(parent, "Snapshot", ProtocolError)
+    return dest, parent_handle, name, image_format
 
 
 def validate_snapshot_output(output_path, *, overwrite=False):
     """Validate snapshot output path and format before target lookup or network access."""
-    dest, _parent_real, _name, image_format = _resolve_snapshot_target(output_path)
-    if not overwrite and os.path.lexists(dest):
-        raise ProtocolError("Snapshot output path already exists; pass --overwrite to replace it")
+    dest, parent_handle, name, image_format = _resolve_snapshot_target(output_path)
+    try:
+        _check_existing_snapshot_entry(parent_handle, name, overwrite=overwrite)
+    finally:
+        parent_handle.close()
     return dest, image_format
 
 
@@ -793,30 +804,114 @@ def _wait_fd_writable(fd, deadline, proc):
     return "ready" if writable else "retry"
 
 
+_REAL_OS_WRITE = os.write
+_WIN_ERROR_BROKEN_PIPE = 109
+_WIN_ERROR_NO_DATA = 232
+_WIN_ERROR_OPERATION_ABORTED = 995
+
+
 def _write_chunk_windows(fd, chunk, total_written):
-    try:
-        return os.write(fd, chunk)
-    except BrokenPipeError:
-        raise _PartialBrokenPipe(total_written) from None
-    except OSError as err:
-        if getattr(err, "winerror", None) in (109, 232) or err.errno in (errno.EPIPE, errno.EINVAL):
+    if os.write is not _REAL_OS_WRITE:
+        try:
+            return os.write(fd, chunk), True
+        except BrokenPipeError:
             raise _PartialBrokenPipe(total_written) from None
-        raise
+        except OSError as err:
+            if getattr(err, "winerror", None) in (_WIN_ERROR_BROKEN_PIPE, _WIN_ERROR_NO_DATA) or err.errno in (
+                errno.EPIPE,
+                errno.EINVAL,
+            ):
+                raise _PartialBrokenPipe(total_written) from None
+            raise
+    written, err = fs.win_write_fd(fd, chunk)
+    if err == 0:
+        return written, True
+    if err == _WIN_ERROR_OPERATION_ABORTED:
+        return written, False
+    if err in (_WIN_ERROR_BROKEN_PIPE, _WIN_ERROR_NO_DATA):
+        raise _PartialBrokenPipe(total_written + written) from None
+    raise OSError(errno.EIO, f"Windows pipe write failed ({err})")
+
+
+def _write_fd_windows_unbounded(fd, view):
+    total_written = 0
+    while view:
+        written, ok = _write_chunk_windows(fd, view[:4096], total_written)
+        total_written += written
+        if not ok or written <= 0:
+            return total_written, False
+        view = view[written:]
+    return total_written, True
+
+
+def _windows_write_worker(fd, view, cancel, done, state):
+    state["tid"] = threading.get_native_id()
+    remaining_view = view
+    try:
+        while remaining_view and not cancel.is_set():
+            written, ok = _write_chunk_windows(fd, remaining_view[:4096], state["written"])
+            state["written"] += written
+            if not ok or written <= 0:
+                return
+            remaining_view = remaining_view[written:]
+        state["completed"] = not remaining_view
+    except BaseException as exc:
+        if not cancel.is_set():
+            state["error"] = exc
+    finally:
+        done.set()
+
+
+def _wait_windows_writer(done, deadline, proc):
+    while not done.is_set():
+        if proc is not None and proc.poll() is not None:
+            return False
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            wait_s = min(0.05, remaining) if proc is not None else remaining
+        else:
+            wait_s = 0.05
+        if done.wait(wait_s):
+            return True
+    return True
+
+
+def _cancel_windows_writer(state, done):
+    for _ in range(25):
+        if done.is_set():
+            return
+        tid = state["tid"]
+        if tid is not None:
+            fs.cancel_synchronous_io(tid)
+        if done.wait(0.02):
+            return
 
 
 def _write_fd_windows(fd, view, deadline, proc):
-    total_written = 0
-    while view:
-        if proc is not None and proc.poll() is not None:
-            return total_written, False
-        if deadline is not None and time.monotonic() >= deadline:
-            return total_written, False
-        written = _write_chunk_windows(fd, view[:4096], total_written)
-        if written <= 0:
-            return total_written, False
-        total_written += written
-        view = view[written:]
-    return total_written, True
+    if deadline is None and proc is None:
+        return _write_fd_windows_unbounded(fd, view)
+    if proc is not None and proc.poll() is not None:
+        return 0, False
+    if deadline is not None and time.monotonic() >= deadline:
+        return 0, False
+    cancel = threading.Event()
+    done = threading.Event()
+    state = {"written": 0, "completed": False, "error": None, "tid": None}
+    thread = threading.Thread(
+        target=_windows_write_worker,
+        args=(fd, view, cancel, done, state),
+        daemon=True,
+    )
+    thread.start()
+    if not _wait_windows_writer(done, deadline, proc):
+        cancel.set()
+        _cancel_windows_writer(state, done)
+    thread.join(timeout=0.5)
+    if state["error"] is not None:
+        raise state["error"]
+    return state["written"], state["completed"]
 
 
 def _write_fd_posix(fd, view, deadline, proc):
@@ -894,12 +989,16 @@ def _kill_ffmpeg_process(proc):
     if proc.poll() is not None:
         return
     if fs.IS_WINDOWS:
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     if proc.poll() is None:
         try:
             proc.kill()
@@ -1034,6 +1133,7 @@ def _verify_snapshot_decodable(ffmpeg_bin, image_format, image_bytes, deadline):
 
 def _publish_snapshot_at(parent_handle, tmp_name, dest_name, *, overwrite):
     if overwrite:
+        _check_existing_snapshot_entry(parent_handle, dest_name, overwrite=True)
         fs.replace_entry(parent_handle, tmp_name, dest_name)
         fs.sync_directory(parent_handle)
         return
@@ -1151,7 +1251,6 @@ def camera_snapshot(
     dest, image_format, ffmpeg_bin = validate_snapshot_request(
         output_path, timeout=timeout, overwrite=overwrite
     )
-    _, parent_real, dest_name, _ = _resolve_snapshot_target(output_path)
     deadline = time.monotonic() + timeout
     conn, response, first_chunk, firmware, capture_mode, start_capture_used = _acquire_camera_stream(
         config, allow_start_capture=allow_start_capture, deadline=deadline
@@ -1161,7 +1260,7 @@ def camera_snapshot(
     tmp_fd = None
     parent_handle = None
     try:
-        parent_handle = fs.open_directory(parent_real, create=False, require_private=False)
+        _, parent_handle, dest_name, _ = _resolve_snapshot_target(output_path)
         candidate = f".kobra-lan-snapshot-{uuid.uuid4().hex}{dest.suffix.lower()}"
         tmp_fd = fs.create_private_file(
             parent_handle,

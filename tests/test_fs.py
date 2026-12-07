@@ -1,3 +1,4 @@
+import errno
 import os
 from pathlib import Path
 import stat
@@ -133,11 +134,66 @@ class FilesystemAbstractionTests(unittest.TestCase):
                 if fs.IS_WINDOWS:
                     self.skipTest("Unprivileged Windows account cannot create file symlinks")
                 raise
-            with self.assertRaises(OSError):
+            with self.assertRaises(OSError) as read_ctx:
                 fs.open_file_read(handle, "link.json", require_private=False)
-            with self.assertRaises(OSError):
-                with fs.acquire_file_lock(handle, "link.json", exclusive=True, create=False):
-                    pass
+            self.assertEqual(read_ctx.exception.errno, errno.ELOOP)
+            with patch.object(fs.os, "open", wraps=fs.os.open) as open_spy:
+                with self.assertRaises(OSError) as lock_ctx:
+                    with fs.acquire_file_lock(handle, "link.json", exclusive=True, create=False):
+                        pass
+            self.assertEqual(lock_ctx.exception.errno, errno.ELOOP)
+            if fs.IS_WINDOWS:
+                open_spy.assert_not_called()
+
+    @unittest.skipUnless(fs.IS_WINDOWS, "Windows protected DACL enforcement test")
+    def test_windows_unprotected_dacl_rejected_and_new_files_protected_at_creation(self):
+        # Creating a private file in a non-private parent applies a protected DACL atomically.
+        shared = self.root / "shared_parent"
+        shared.mkdir()
+        fs._win_set_protected_dacl(shared, is_dir=True, extra_sids=("S-1-5-32-545",))
+        with fs.open_directory(shared, create=False, require_private=False) as parent:
+            fd = fs.create_private_file(parent, "secret.bin", binary=True, private=True)
+            os.close(fd)
+        secret_path = shared / "secret.bin"
+        self.assertTrue(fs.is_dacl_protected(secret_path))
+        self.assertTrue(fs._win_is_private_acl(secret_path))
+
+        # An unprotected DACL with only owner ACEs is still rejected without mutating its ACL.
+        unprotected_dir = self.root / "unprotected_dir"
+        unprotected_dir.mkdir()
+        fs.set_private_permissions(unprotected_dir, is_dir=True)
+        # Clear SE_DACL_PROTECTED while leaving the owner-only ACEs in place.
+        dacl_ptr = fs.ctypes.c_void_p()
+        sd_ptr = fs.ctypes.c_void_p()
+        err = fs._advapi32.GetNamedSecurityInfoW(
+            os.fspath(unprotected_dir),
+            fs._SE_FILE_OBJECT,
+            fs._DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            fs.ctypes.byref(dacl_ptr),
+            None,
+            fs.ctypes.byref(sd_ptr),
+        )
+        self.assertEqual(err, 0)
+        try:
+            err = fs._advapi32.SetNamedSecurityInfoW(
+                os.fspath(unprotected_dir),
+                fs._SE_FILE_OBJECT,
+                fs._DACL_SECURITY_INFORMATION | 0x20000000,
+                None,
+                None,
+                dacl_ptr,
+                None,
+            )
+            self.assertEqual(err, 0)
+        finally:
+            if sd_ptr.value:
+                fs._kernel32.LocalFree(sd_ptr)
+        self.assertFalse(fs.is_dacl_protected(unprotected_dir))
+        with self.assertRaises(fs.PrivateStorageError):
+            fs.open_directory(unprotected_dir, create=False, require_private=True)
+        self.assertFalse(fs.is_dacl_protected(unprotected_dir))
 
     def test_shared_and_exclusive_nonblocking_locks(self):
         lock_dir = self.root / "locks"

@@ -126,6 +126,19 @@ if IS_WINDOWS:
     _ACCESS_ALLOWED_ACE_TYPE = 0
     _ACCESS_DENIED_ACE_TYPE = 1
     _SYSTEM_SID = "S-1-5-18"
+    _GENERIC_READ = 0x80000000
+    _GENERIC_WRITE = 0x40000000
+    _CREATE_NEW = 1
+    _FILE_ATTRIBUTE_NORMAL = 0x00000080
+    _SDDL_REVISION_1 = 1
+    _THREAD_TERMINATE = 0x0001
+
+    class _SecurityAttributes(ctypes.Structure):
+        _fields_ = [
+            ("nLength", wintypes.DWORD),
+            ("lpSecurityDescriptor", ctypes.c_void_p),
+            ("bInheritHandle", wintypes.BOOL),
+        ]
 
     class _FILETIME(ctypes.Structure):
         _fields_ = [
@@ -253,6 +266,29 @@ if IS_WINDOWS:
         ctypes.POINTER(_OVERLAPPED),
     ]
     _kernel32.UnlockFileEx.restype = wintypes.BOOL
+
+    _kernel32.WriteFile.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    _kernel32.WriteFile.restype = wintypes.BOOL
+
+    _kernel32.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.OpenThread.restype = wintypes.HANDLE
+
+    _kernel32.CancelSynchronousIo.argtypes = [wintypes.HANDLE]
+    _kernel32.CancelSynchronousIo.restype = wintypes.BOOL
+
+    _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+    _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
 
     _advapi32.OpenProcessToken.argtypes = [
         wintypes.HANDLE,
@@ -491,12 +527,12 @@ if IS_WINDOWS:
                 _kernel32.LocalFree(sd_ptr)
 
     def _win_is_private_acl(path):
-        """Return True iff owner is current user/owner and DACL permits only current user/owner/SYSTEM."""
+        """Return True iff owner is current user/owner and DACL is protected and permits only current user/owner/SYSTEM."""
         user_sid, owner_sid = _win_current_user_and_owner_sids()
         allowed_owners = {user_sid, owner_sid}
         allowed_trustees = {user_sid, owner_sid, _SYSTEM_SID}
-        obj_owner, _protected, allowed_sids, has_unknown, has_null_dacl = _win_inspect_security(path)
-        if has_null_dacl or has_unknown or obj_owner not in allowed_owners:
+        obj_owner, protected, allowed_sids, has_unknown, has_null_dacl = _win_inspect_security(path)
+        if not protected or has_null_dacl or has_unknown or obj_owner not in allowed_owners:
             return False
         if not allowed_sids:
             return False
@@ -561,6 +597,72 @@ if IS_WINDOWS:
         osf = msvcrt.get_osfhandle(fd)
         overlapped = _OVERLAPPED()
         _kernel32.UnlockFileEx(wintypes.HANDLE(osf), 0, 1, 0, ctypes.byref(overlapped))
+
+    def _win_build_private_sd(*, is_dir=False):
+        """Build a self-relative SECURITY_DESCRIPTOR with a protected owner-only DACL via SDDL."""
+        user_sid, owner_sid = _win_current_user_and_owner_sids()
+        sids = [user_sid]
+        if owner_sid and owner_sid != user_sid:
+            sids.append(owner_sid)
+        ace_flags = "OICI" if is_dir else ""
+        aces = "".join(f"(A;{ace_flags};FA;;;{sid})" for sid in sids)
+        sd_ptr = ctypes.c_void_p()
+        if not _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            f"D:P{aces}", _SDDL_REVISION_1, ctypes.byref(sd_ptr), None
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return sd_ptr
+
+    def _win_create_new_file_fd(file_path, *, read_write=False, private=True):
+        """Atomically create a new regular file on Windows with a protected DACL from creation."""
+        sd_ptr = _win_build_private_sd(is_dir=False) if private else None
+        try:
+            sec_attr_ref = None
+            if sd_ptr is not None:
+                sec_attr = _SecurityAttributes(
+                    ctypes.sizeof(_SecurityAttributes), sd_ptr.value, False
+                )
+                sec_attr_ref = ctypes.byref(sec_attr)
+            access = (_GENERIC_READ | _GENERIC_WRITE) if read_write else _GENERIC_WRITE
+            handle = _kernel32.CreateFileW(
+                os.fspath(file_path),
+                access,
+                _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
+                sec_attr_ref,
+                _CREATE_NEW,
+                _FILE_ATTRIBUTE_NORMAL | _FILE_FLAG_OPEN_REPARSE_POINT,
+                None,
+            )
+            if handle is None or handle == _INVALID_HANDLE_VALUE:
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            if sd_ptr is not None and sd_ptr.value:
+                _kernel32.LocalFree(sd_ptr)
+        try:
+            return msvcrt.open_osfhandle(handle, 0)
+        except BaseException:
+            _kernel32.CloseHandle(handle)
+            raise
+
+    def win_write_fd(fd, data):
+        """Write bytes via Win32 WriteFile; return (bytes_written, win_error_code)."""
+        osf = msvcrt.get_osfhandle(fd)
+        raw = bytes(data)
+        buf = ctypes.create_string_buffer(raw, len(raw))
+        written = wintypes.DWORD(0)
+        if _kernel32.WriteFile(wintypes.HANDLE(osf), buf, len(raw), ctypes.byref(written), None):
+            return written.value, 0
+        return written.value, ctypes.get_last_error()
+
+    def cancel_synchronous_io(native_thread_id):
+        """Cancel pending synchronous Win32 I/O on the target thread."""
+        thread_handle = _kernel32.OpenThread(_THREAD_TERMINATE, False, native_thread_id)
+        if not thread_handle:
+            return False
+        try:
+            return bool(_kernel32.CancelSynchronousIo(thread_handle))
+        finally:
+            _kernel32.CloseHandle(thread_handle)
 
 
 class DirectoryHandle:
@@ -979,30 +1081,18 @@ def read_json_file(handle, name, *, max_bytes=1024 * 1024, require_private=True,
             os.close(file_fd)
 
 
-def _create_private_file_windows(file_path, flags, private):
-    fd = os.open(file_path, flags, 0o600)
-    if not private:
-        return fd
-    try:
-        set_private_permissions(file_path, is_dir=False)
-    except BaseException:
-        os.close(fd)
-        try:
-            os.unlink(file_path)
-        except OSError:
-            pass
-        raise
-    return fd
+def _create_private_file_windows(file_path, *, read_write, private):
+    return _win_create_new_file_fd(file_path, read_write=read_write, private=private)
 
 
 def create_private_file(handle, name, *, binary=False, read_write=False, private=True):
     """Exclusively create a new regular file in handle with private permissions and O_BINARY."""
     handle = _as_handle(handle)
     safe = _validate_entry_name(name)
-    access = os.O_RDWR if read_write else os.O_WRONLY
-    flags = access | os.O_CREAT | os.O_EXCL | O_NOFOLLOW | O_CLOEXEC | (O_BINARY if (binary or IS_WINDOWS) else 0)
     if IS_WINDOWS:
-        return _create_private_file_windows(handle.path / safe, flags, private)
+        return _create_private_file_windows(handle.path / safe, read_write=read_write, private=private)
+    access = os.O_RDWR if read_write else os.O_WRONLY
+    flags = access | os.O_CREAT | os.O_EXCL | O_NOFOLLOW | O_CLOEXEC | (O_BINARY if binary else 0)
     fd = os.open(safe, flags, 0o600, dir_fd=handle.fileno())
     if private:
         try:
@@ -1230,19 +1320,9 @@ def _open_lock_fd_windows(
 ):
     if create:
         try:
-            lock_fd = os.open(
-                lock_path,
-                os.O_RDWR | os.O_CREAT | os.O_EXCL | O_BINARY | O_CLOEXEC,
-                0o600,
-            )
+            lock_fd = _win_create_new_file_fd(lock_path, read_write=True, private=True)
         except FileExistsError:
             lock_fd = _open_existing_win_lock_fd(lock_path, error_cls, private_message)
-        else:
-            try:
-                set_private_permissions(lock_path, is_dir=False)
-            except BaseException:
-                os.close(lock_fd)
-                raise
     else:
         lock_fd = _open_existing_win_lock_fd(lock_path, error_cls, private_message)
     if require_private:

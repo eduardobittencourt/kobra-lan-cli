@@ -91,4 +91,4 @@ The project SHALL qualify Windows (`amd64`) for Python `>=3.11` source and wheel
 
 #### Scenario: Binary image outputs remain intact on Windows
 - **WHEN** `files preview` or `camera snapshot` writes PNG or JPEG output atomically on Windows
-- **THEN** binary file handles prevent newline/EOF translation, reject symlinks/reparse points and unexpected overwrite, and preserve exact image bytes
+- **THEN** binary file handles prevent newline/EOF translation, reject symlinks and NTFS junctions in output parents or destinations (including with `--overwrite`), reject unexpected overwrite, and preserve exact image bytes

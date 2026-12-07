@@ -759,3 +759,24 @@ class CLITests(StorageTests):
         index_path.write_text(json.dumps(saved_index), encoding='utf-8')
         _set_private(index_path, is_dir=False)
         self.assertRaises(ProtocolError, self.registry.load, 'kobra-s1')
+
+    def test_explicit_orphan_recovery_rejects_linked_managed_profile_dir_but_allows_outside_orphan(self):
+        outside = self.root / 'outside-orphan'
+        outside_cfg = outside / 'config.json'
+        fixture(outside_cfg)
+        profiles_dir = self.registry.root / 'profiles'
+        profiles_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+        _set_private(self.registry.root, is_dir=True)
+        _set_private(profiles_dir, is_dir=True)
+        linked_orphan_dir = profiles_dir / 'bench'
+        _create_dir_link(linked_orphan_dir, outside)
+        self.addCleanup(_remove_dir_link, linked_orphan_dir)
+
+        code, rejected = self.invoke('--config', str(linked_orphan_dir / 'config.json'), 'printer', 'info')
+        self.assertEqual(code, 3, rejected)
+        self.assertFalse(rejected['ok'])
+
+        code, recovered = self.invoke('--config', str(outside_cfg), 'printer', 'info')
+        self.assertEqual(code, 0, recovered)
+        self.assertEqual(recovered['result']['source'], 'explicit-config')
+        self.assertEqual(recovered['result']['printer_id'], 'Synthetic01')

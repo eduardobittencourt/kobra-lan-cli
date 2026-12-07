@@ -299,8 +299,10 @@ class Registry:
             if name in self.read()['profiles']:
                 self.load(name)
                 return self.path(name), {'source': 'profile', 'name': name}
-            # A published orphan is recoverable via explicit config, never via --printer.
-            break
+            # A published orphan is recoverable via explicit config, never via --printer,
+            # but still must reside in real private managed directories without links.
+            self.load_unregistered(name)
+            return self.path(name), {'source': 'explicit-config', 'name': None}
         return path, {'source': 'explicit-config', 'name': None}
 
     def resolve(self, config=None, name=None):

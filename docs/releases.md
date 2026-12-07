@@ -240,8 +240,10 @@ Alternatively, install into a virtual environment from a locally built wheel
 
 By default, profiles and local operational state use the same home-relative
 paths as Linux and macOS (`%USERPROFILE%\.config\kobra-lan` and
-`%USERPROFILE%\.local\share\kobra-lan\uploads`, overridable via `--config` and
-`--state-dir`), hardened with protected owner DACLs. Optional `ffmpeg` on
+`%USERPROFILE%\.local\share\kobra-lan\uploads`, overridable via `--state-dir`).
+`--config` selects one explicit configuration file and does not move profile
+storage. Profile storage and uploads are hardened with protected owner DACLs.
+Optional `ffmpeg` on
 `PATH` is required only for `camera snapshot`; `camera status` and
 `camera pipe` require no external video binaries. PowerShell completion
 generation is not yet implemented (`completion bash|zsh|fish` remains
