@@ -337,13 +337,29 @@ class ProofAndIsolationTests(unittest.TestCase):
         for key in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE", "VIRTUAL_ENV"):
             self.assertNotIn(key, env)
 
-    def test_docker_image_rejected_for_non_linux_target(self):
+    def test_docker_image_rejected_for_non_linux_or_unlisted_image(self):
         with self.assertRaisesRegex(ValueError, "only supported for Linux"):
             accept_binary(
                 Path("kobra-lan-cli_0.7.0_macos_arm64.tar.gz"),
                 VERSION,
                 target_name="macos_arm64",
                 docker_image="debian:12-slim",
+            )
+        with self.assertRaisesRegex(ValueError, "Unsupported --docker-image"):
+            accept_binary(
+                Path("kobra-lan-cli_0.7.0_linux_amd64.tar.gz"),
+                VERSION,
+                target_name="linux_amd64",
+                docker_image="--privileged",
+            )
+
+    def test_outside_workspace_and_temp_path_rejected(self):
+        outside = Path("/etc/kobra-lan-cli_0.7.0_linux_amd64.tar.gz") if os.name != "nt" else Path("C:/Windows/System32/kobra.zip")
+        with self.assertRaisesRegex(ValueError, "Refusing path outside workspace or temporary directory"):
+            accept_binary(
+                outside,
+                VERSION,
+                target_name="linux_amd64",
             )
 
 

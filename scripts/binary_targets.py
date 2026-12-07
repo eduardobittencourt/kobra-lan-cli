@@ -4,6 +4,10 @@ import platform
 
 
 ARCHIVE_LICENSE_FILES = ("LICENSE", "NOTICE.md")
+TAR_GZ_EXT = ".tar.gz"
+ZIP_EXT = ".zip"
+POSIX_EXECUTABLE = "kobra-lan"
+WINDOWS_EXECUTABLE = "kobra-lan.exe"
 
 
 @dataclass(frozen=True)
@@ -32,11 +36,11 @@ class BinaryTarget:
 
 
 BINARY_TARGETS = (
-    BinaryTarget("linux_amd64", "linux", "amd64", ".tar.gz", "kobra-lan", True),
-    BinaryTarget("linux_arm64", "linux", "arm64", ".tar.gz", "kobra-lan", True),
-    BinaryTarget("macos_arm64", "macos", "arm64", ".tar.gz", "kobra-lan", True),
-    BinaryTarget("macos_x86_64", "macos", "x86_64", ".tar.gz", "kobra-lan", True),
-    BinaryTarget("windows_amd64", "windows", "amd64", ".zip", "kobra-lan.exe", False),
+    BinaryTarget("linux_amd64", "linux", "amd64", TAR_GZ_EXT, POSIX_EXECUTABLE, True),
+    BinaryTarget("linux_arm64", "linux", "arm64", TAR_GZ_EXT, POSIX_EXECUTABLE, True),
+    BinaryTarget("macos_arm64", "macos", "arm64", TAR_GZ_EXT, POSIX_EXECUTABLE, True),
+    BinaryTarget("macos_x86_64", "macos", "x86_64", TAR_GZ_EXT, POSIX_EXECUTABLE, True),
+    BinaryTarget("windows_amd64", "windows", "amd64", ZIP_EXT, WINDOWS_EXECUTABLE, False),
 )
 
 TARGETS_BY_NAME = {target.name: target for target in BINARY_TARGETS}

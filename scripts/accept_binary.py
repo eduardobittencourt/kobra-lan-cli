@@ -43,6 +43,7 @@ except ImportError:
 HELP_FLAG = "--help"
 JSON_FLAG = "--json"
 INVALID_ARGS_CODE = "invalid_arguments"
+ALLOWED_DOCKER_IMAGES = {"debian:12-slim": "debian:12-slim"}
 SYNTHETIC_PRIVATE_TOKEN = "SYNTHETIC_PRIVATE"
 SYNTHETIC_HOSTILE_URL = f"https://example.test/?token={SYNTHETIC_PRIVATE_TOKEN}"
 SYNTHETIC_SECRET_USER = "SYNTHETIC_DOCTOR_USER"
@@ -189,6 +190,28 @@ def inspect_archive(archive_path: Path, target: BinaryTarget, version: str, *, r
     return digest
 
 
+def _extract_tar(archive_path: Path, dest_dir: Path, exe_member: str) -> None:
+    with tarfile.open(archive_path, mode="r:gz") as archive:
+        for member in archive.getmembers():
+            out = dest_dir / PurePosixPath(member.name)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            handle = archive.extractfile(member)
+            assert handle is not None
+            out.write_bytes(handle.read())
+            if os.name != "nt":
+                out.chmod(0o755 if member.name == exe_member else 0o644)
+
+
+def _extract_zip(archive_path: Path, dest_dir: Path, exe_member: str) -> None:
+    with zipfile.ZipFile(archive_path, mode="r") as archive:
+        for info in archive.infolist():
+            out = dest_dir / PurePosixPath(info.filename)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(archive.read(info))
+            if os.name != "nt":
+                out.chmod(0o755 if info.filename == exe_member else 0o644)
+
+
 def extract_archive(
     archive_path: Path,
     target: BinaryTarget,
@@ -203,23 +226,9 @@ def extract_archive(
     exe_member = f"{stem}/{target.executable}"
     dest_dir.mkdir(parents=True, exist_ok=True)
     if target.archive_ext == ".tar.gz":
-        with tarfile.open(archive_path, mode="r:gz") as archive:
-            for member in archive.getmembers():
-                out = dest_dir / PurePosixPath(member.name)
-                out.parent.mkdir(parents=True, exist_ok=True)
-                handle = archive.extractfile(member)
-                assert handle is not None
-                out.write_bytes(handle.read())
-                if os.name != "nt":
-                    out.chmod(0o755 if member.name == exe_member else 0o644)
+        _extract_tar(archive_path, dest_dir, exe_member)
     else:
-        with zipfile.ZipFile(archive_path, mode="r") as archive:
-            for info in archive.infolist():
-                out = dest_dir / PurePosixPath(info.filename)
-                out.parent.mkdir(parents=True, exist_ok=True)
-                out.write_bytes(archive.read(info))
-                if os.name != "nt":
-                    out.chmod(0o755 if info.filename == exe_member else 0o644)
+        _extract_zip(archive_path, dest_dir, exe_member)
     exe_path = dest_dir / stem / target.executable
     assert exe_path.is_file()
     return digest, exe_path
@@ -450,6 +459,19 @@ def verify_proof(proof: dict[str, object], target: BinaryTarget, version: str, s
         raise ValueError(f"Standalone binary acceptance proof mismatch for {target.name}")
 
 
+def _resolve_safe_local_path(path: Path) -> Path:
+    resolved = path.resolve(strict=False)
+    allowed_bases = (
+        Path.cwd().resolve(),
+        ROOT.resolve(),
+        Path(tempfile.gettempdir()).resolve(),
+    )
+    for base in allowed_bases:
+        if resolved.is_relative_to(base):
+            return resolved
+    raise ValueError(f"Refusing path outside workspace or temporary directory: {path}")
+
+
 def accept_binary(
     archive_path: Path,
     version: str,
@@ -462,10 +484,18 @@ def accept_binary(
     """Validate archive, run offline standalone probes outside checkout, and optionally write proof JSON."""
     validate(version)
     target = get_target(target_name)
-    if docker_image is not None and target.os_name != "linux":
-        raise ValueError(f"--docker-image is only supported for Linux targets; got {target.name!r}")
+    resolved_image: str | None = None
     if docker_image is not None:
-        _assert_container_python_free(docker_image)
+        if target.os_name != "linux":
+            raise ValueError(f"--docker-image is only supported for Linux targets; got {target.name!r}")
+        resolved_image = ALLOWED_DOCKER_IMAGES.get(docker_image)
+        if resolved_image is None:
+            allowed = ", ".join(sorted(ALLOWED_DOCKER_IMAGES))
+            raise ValueError(f"Unsupported --docker-image {docker_image!r}; expected one of: {allowed}")
+        _assert_container_python_free(resolved_image)
+
+    resolved_archive = _resolve_safe_local_path(archive_path)
+    resolved_report = _resolve_safe_local_path(report) if report is not None else None
 
     with tempfile.TemporaryDirectory(prefix=f"kobra-binary-accept-{target.name}-") as temporary:
         work_root = Path(temporary).resolve()
@@ -476,17 +506,17 @@ def accept_binary(
         outside.mkdir()
         empty_home.mkdir()
 
-        digest, exe_path = extract_archive(archive_path.resolve(), target, version, extract_dir, root=root)
+        digest, exe_path = extract_archive(resolved_archive, target, version, extract_dir, root=root)
         gcode_path = outside / "synthetic.gcode"
         gcode_path.write_bytes(SYNTHETIC_GCODE)
 
-        if docker_image is not None:
+        if resolved_image is not None:
             def to_runtime_path(host_path: Path) -> str:
                 rel = host_path.relative_to(work_root)
                 return str(PurePosixPath("/work") / PurePosixPath(*rel.parts))
 
             doctor_config = _create_synthetic_doctor_config(doctor_dir, runtime_path_fn=to_runtime_path)
-            probe = _make_docker_probe(work_root, to_runtime_path(exe_path), docker_image)
+            probe = _make_docker_probe(work_root, to_runtime_path(exe_path), resolved_image)
             gcode_arg = to_runtime_path(gcode_path)
             doctor_config_arg = to_runtime_path(doctor_config)
         else:
@@ -505,12 +535,12 @@ def accept_binary(
         )
 
         # Confirm the original archive was never modified.
-        assert hashlib.sha256(archive_path.read_bytes()).hexdigest() == digest
+        assert hashlib.sha256(resolved_archive.read_bytes()).hexdigest() == digest
 
     proof = expected_proof(target, version, digest)
-    if report is not None:
-        report.parent.mkdir(parents=True, exist_ok=True)
-        report.write_text(json.dumps(proof) + "\n", encoding="utf-8")
+    if resolved_report is not None:
+        resolved_report.parent.mkdir(parents=True, exist_ok=True)
+        resolved_report.write_text(json.dumps(proof) + "\n", encoding="utf-8")
     return proof
 
 
@@ -521,8 +551,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("version", help="Expected final X.Y.Z version")
     parser.add_argument("--target", required=True, choices=TARGET_NAMES, help="Standalone target name")
     parser.add_argument("--report", type=Path, default=None, help="Output path for SHA-256-bound proof JSON")
-    parser.add_argument("--docker-image", default=None,
-                        help="Optional Python-free Linux container image (e.g. debian:12-slim) for --network none probes")
+    parser.add_argument("--docker-image", choices=tuple(sorted(ALLOWED_DOCKER_IMAGES)), default=None,
+                        help="Optional Python-free Linux container image (debian:12-slim) for --network none probes")
     args = parser.parse_args(argv)
     proof = accept_binary(
         args.archive,

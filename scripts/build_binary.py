@@ -139,6 +139,44 @@ def _zip_datetime(epoch: int) -> tuple[int, int, int, int, int, int]:
     return (dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
 
 
+def _write_tar_gz(archive_path: Path, entries: list[tuple[str, bytes, int]], epoch: int) -> None:
+    with (
+        archive_path.open("wb") as raw,
+        gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=epoch) as gz,
+        tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as archive,
+    ):
+        for member_name, payload, mode in entries:
+            info = tarfile.TarInfo(name=member_name)
+            info.size = len(payload)
+            info.mode = mode
+            info.mtime = epoch
+            info.uid = 0
+            info.gid = 0
+            info.uname = ""
+            info.gname = ""
+            archive.addfile(info, _BytesReader(payload))
+
+
+def _write_zip(
+    archive_path: Path,
+    entries: list[tuple[str, bytes, int]],
+    target: BinaryTarget,
+    epoch: int,
+) -> None:
+    dt_tuple = _zip_datetime(epoch)
+    with zipfile.ZipFile(archive_path, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for member_name, payload, mode in entries:
+            info = zipfile.ZipInfo(filename=member_name, date_time=dt_tuple)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            if target.is_posix:
+                info.create_system = 3
+                info.external_attr = (stat.S_IFREG | mode) << 16
+            else:
+                info.create_system = 0
+                info.external_attr = 0
+            archive.writestr(info, payload)
+
+
 def package_archive(
     binary_path: Path,
     target: BinaryTarget,
@@ -164,32 +202,9 @@ def package_archive(
     output.mkdir(parents=True, exist_ok=True)
     archive_path = output / target.archive_name(version)
     if target.archive_ext == ".tar.gz":
-        with archive_path.open("wb") as raw:
-            with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=epoch) as gz:
-                with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as archive:
-                    for member_name, payload, mode in entries:
-                        info = tarfile.TarInfo(name=member_name)
-                        info.size = len(payload)
-                        info.mode = mode
-                        info.mtime = epoch
-                        info.uid = 0
-                        info.gid = 0
-                        info.uname = ""
-                        info.gname = ""
-                        archive.addfile(info, _BytesReader(payload))
+        _write_tar_gz(archive_path, entries, epoch)
     elif target.archive_ext == ".zip":
-        dt_tuple = _zip_datetime(epoch)
-        with zipfile.ZipFile(archive_path, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for member_name, payload, mode in entries:
-                info = zipfile.ZipInfo(filename=member_name, date_time=dt_tuple)
-                info.compress_type = zipfile.ZIP_DEFLATED
-                if target.is_posix:
-                    info.create_system = 3
-                    info.external_attr = (stat.S_IFREG | mode) << 16
-                else:
-                    info.create_system = 0
-                    info.external_attr = 0
-                archive.writestr(info, payload)
+        _write_zip(archive_path, entries, target, epoch)
     else:
         raise ValueError(f"Unsupported archive extension: {target.archive_ext}")
     return archive_path
@@ -270,8 +285,6 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--output", type=Path, required=True, help="Directory to write the built archive into")
     parser.add_argument("--target", choices=TARGET_NAMES, default=None, help="Target platform (defaults to current host)")
     parser.add_argument("--tag", default=None, help="Optional release tag vX.Y.Z to verify against source version")
-    parser.add_argument("--python", type=Path, default=Path(sys.executable),
-                        help="Python interpreter with PyInstaller and cryptography installed")
     parser.add_argument("--source-date-epoch", type=int, default=None,
                         help="Override SOURCE_DATE_EPOCH for deterministic archive timestamps")
     parser.add_argument("--keep-work", action="store_true", help="Retain temporary staging and PyInstaller build files")
@@ -280,7 +293,7 @@ def main(argv: list[str] | None = None) -> None:
         output=args.output,
         target_name=args.target,
         tag=args.tag,
-        python=args.python,
+        python=sys.executable,
         epoch=args.source_date_epoch,
         keep_work=args.keep_work,
     )
