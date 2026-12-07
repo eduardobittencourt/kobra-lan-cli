@@ -49,7 +49,7 @@ The project SHALL maintain `docs/compatibility.md` separating implemented, offli
 
 #### Scenario: Compatibility matrix distinguishes evidence tiers
 - **WHEN** an operator reads `docs/compatibility.md`
-- **THEN** every row (including `experimental_readonly` LAN-family models `20024`–`20029`, onboard/external ACE/no-box `slots list`, `files preview`, `files info` preview flags, push-only `storage`/`wifi_signal` boundaries across idle `status` vs `print watch`/`jobs info`, `light status|on|off`, camera commands, macOS `arm64`, and Windows `amd64` host platforms) separates implementation status, offline test coverage, and live hardware evidence without inferring support for untested operations or claiming idle on-demand storage/Wi-Fi queries where firmware does not expose them
+- **THEN** every row (including `experimental_readonly` LAN-family models `20024`–`20029`, onboard/external ACE/no-box `slots list`, `files preview`, `files info` preview flags, push-only `storage`/`wifi_signal` boundaries across idle `status` vs `print watch`/`jobs info`, `light status|on|off`, camera commands, and host platform / standalone binary rows for `linux_amd64`, `linux_arm64`, `macos_arm64`, `macos_x86_64`, and `windows_amd64`) separates implementation status, offline test coverage, and live hardware evidence without inferring support for untested operations or claiming idle on-demand storage/Wi-Fi queries where firmware does not expose them
 
 #### Scenario: New module and documentation stay synchronized with packaging allowlists
 - **WHEN** Python sdist/wheel and Debian package allowlist checks inspect the repository and built archives

@@ -11,7 +11,10 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from release_version import ROOT, source_version
+try:
+    from .release_version import ROOT, source_version
+except ImportError:
+    from release_version import ROOT, source_version
 
 SOURCE_FILES = [
     "pyproject.toml", "MANIFEST.in", "README.md", "LICENSE", "NOTICE.md", "CHANGELOG.md",

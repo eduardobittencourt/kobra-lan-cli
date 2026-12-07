@@ -31,7 +31,18 @@ acceptance against hash-locked `requirements-runtime.txt` wheels. The Windows jo
 `ruff`, the full locked offline unit suite (including Windows protected DACL, NTFS
 junction/reparse-point refusal, `LockFileEx` contention, and `O_BINARY` binary output
 checks), and `scripts/check_python.py` outside-checkout wheel/sdist acceptance against
-the hash-locked `win_amd64` wheels in `requirements-runtime.txt`. On Linux, CI also
+the hash-locked `win_amd64` wheels in `requirements-runtime.txt`. CI also runs a
+5-target `binary` matrix (`linux_amd64` on `ubuntu-24.04` in `debian:12`,
+`linux_arm64` on `ubuntu-24.04-arm` in `debian:12`, `macos_arm64` on
+`macos-latest`, `macos_x86_64` on `macos-15-intel`, and `windows_amd64` on
+`windows-latest`) using PyInstaller locked in the non-default `[dependency-groups]`
+`packaging` group in `pyproject.toml` / `uv.lock` (leaving `requirements-runtime.txt`,
+sdist/wheel `Requires-Dist`, and Debian `Depends` unchanged) to build `--onefile`
+archives via `scripts/build_binary.py` and verify them offline via
+`scripts/accept_binary.py` (inside Python-free `debian:12-slim` `--network none`
+containers for Linux targets). See
+[local standalone binary build and offline acceptance](releases.md#local-standalone-binary-build-and-offline-acceptance)
+for local commands. On Linux, CI also
 instruments the existing Python archive and Debian build/content gates.
 The build container installs the hash-locked dev wheels into an isolated tooling
 directory; those tools are not packaged or installed in application acceptance

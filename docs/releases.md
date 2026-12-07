@@ -5,7 +5,7 @@ development. Versioned packages support testing and feedback within the recorded
 hardware limits; they do not establish a stable API or a complete validated print
 cycle. Published downloads are listed on
 [GitHub Releases](https://github.com/eduardobittencourt/kobra-lan-cli/releases).
-Only a public version with its `.deb` and `SHA256SUMS` assets is an available
+Only a public version with its `.deb`, standalone binary archives (attached starting with tagged releases after `0.7.0`), and `SHA256SUMS` assets is an available
 package release; source versions, merged PRs and CI artifacts are not publication.
 
 The source of truth is the literal `__version__` in `kobra_lan/__init__.py`.
@@ -140,7 +140,7 @@ an empty directory, verify, and install the local package. The example uses
 0.7.0; use the actual `.deb` filename from your selected release:
 
 ```sh
-sha256sum --check SHA256SUMS
+sha256sum --ignore-missing --check SHA256SUMS
 sudo apt install ./kobra-lan-cli_0.7.0-1_all.deb
 /usr/bin/kobra-lan --version
 /usr/bin/kobra-lan --help
@@ -170,13 +170,137 @@ with `sudo apt install --allow-downgrades ./kobra-lan-cli_OLD-1_all.deb` after t
 review. Never delete durable markers to make an older version run. An authorized migration must also update the installation documentation and check
 command consumers. Package validation does not authorize a live migration.
 
+## Standalone release binaries (Linux, macOS, Windows)
+
+Tagged releases after `0.7.0` attach standalone `--onefile` executables built
+from the single Python codebase (`kobra_lan`) with PyInstaller for five desktop
+targets alongside the Debian `.deb` and one unified `SHA256SUMS`:
+
+- `kobra-lan-cli_<VERSION>_linux_amd64.tar.gz` (built in `debian:12` glibc `2.36`)
+- `kobra-lan-cli_<VERSION>_linux_arm64.tar.gz` (built in `debian:12` glibc `2.36`)
+- `kobra-lan-cli_<VERSION>_macos_arm64.tar.gz`
+- `kobra-lan-cli_<VERSION>_macos_x86_64.tar.gz` (`macos-15-intel` CI runner; note GitHub's scheduled Intel macOS runner retirement in November 2027)
+- `kobra-lan-cli_<VERSION>_windows_amd64.zip`
+
+Each archive contains only one top-level directory `kobra-lan-cli_<VERSION>_<target>/`
+holding the executable (`kobra-lan` on Linux/macOS, `kobra-lan.exe` on Windows),
+`LICENSE` (GPL-3.0-only), and `NOTICE.md`. No system Python installation is
+required at runtime. Optional `ffmpeg` on `PATH` is required only for
+`camera snapshot`; `camera status` and `camera pipe` require no external video
+binaries. Standalone binaries preserve private user configuration and operational
+state and never contact a printer on install or extraction.
+
+**Unsigned binaries**: Standalone executables are **not** Apple-notarized or
+signed with a Windows EV code-signing certificate. Always verify `SHA256SUMS`
+against the downloaded archive before running. On macOS, Gatekeeper will
+quarantine downloaded archives until you inspect the checksum and clear the
+quarantine attribute; on Windows, SmartScreen may warn on first run. If you
+prefer not to run unsigned executables, use the `.deb` package (Linux) or
+source/wheel/venv installation below. PyPI, Homebrew, `winget`, `mise`, and
+hosted `apt` channels are not yet published.
+
+### Linux (`amd64` / `arm64`) standalone binary
+
+Download the matching `.tar.gz` and `SHA256SUMS` from the same release into an
+empty directory (replace `<VERSION>` and `linux_amd64` / `linux_arm64`):
+
+```sh
+sha256sum --ignore-missing --check SHA256SUMS
+tar -xzf kobra-lan-cli_<VERSION>_linux_amd64.tar.gz
+./kobra-lan-cli_<VERSION>_linux_amd64/kobra-lan --version
+./kobra-lan-cli_<VERSION>_linux_amd64/kobra-lan --help
+```
+
+To place `kobra-lan` on your `PATH`, copy the extracted binary into a directory
+on `PATH` (for example `~/.local/bin/kobra-lan`). Check `type -a kobra-lan` if
+a `.deb` or checkout launcher is already installed. Linux standalone binaries
+are verified in CI inside clean Python-free `debian:12-slim` containers with
+networking disabled (`--network none`). Live printer runs on `linux_arm64`
+remain untested.
+
+### macOS (`arm64` / `x86_64`) standalone binary
+
+Download `kobra-lan-cli_<VERSION>_macos_arm64.tar.gz` (Apple Silicon) or
+`kobra-lan-cli_<VERSION>_macos_x86_64.tar.gz` (Intel) and `SHA256SUMS` into an
+empty directory:
+
+```sh
+shasum -a 256 --ignore-missing --check SHA256SUMS
+tar -xzf kobra-lan-cli_<VERSION>_macos_arm64.tar.gz
+xattr -d com.apple.quarantine ./kobra-lan-cli_<VERSION>_macos_arm64/kobra-lan
+./kobra-lan-cli_<VERSION>_macos_arm64/kobra-lan --version
+./kobra-lan-cli_<VERSION>_macos_arm64/kobra-lan --help
+```
+
+Clearing `com.apple.quarantine` is required only because the executable is
+unsigned (not Apple-notarized); run `xattr -d` only after `shasum` confirms the
+archive digest. Standalone macOS binaries are offline-validated in CI
+(`macos-latest` and `macos-15-intel`); live hardware runs on `macos_x86_64` and
+mutating macOS runs remain untested.
+
+### Windows (`amd64`) standalone binary
+
+Download `kobra-lan-cli_<VERSION>_windows_amd64.zip` and `SHA256SUMS` from the
+same release into an empty directory, then verify the SHA-256 hash in PowerShell
+before extracting:
+
+```powershell
+$archive = "kobra-lan-cli_<VERSION>_windows_amd64.zip"
+$expected = (Select-String -Path SHA256SUMS -Pattern ([regex]::Escape($archive))).Line.Split()[0].ToLowerInvariant()
+$actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+if ($actual -ne $expected) { throw "SHA-256 mismatch for $archive" }
+Expand-Archive -Path $archive -DestinationPath .
+.\kobra-lan-cli_<VERSION>_windows_amd64\kobra-lan.exe --version
+.\kobra-lan-cli_<VERSION>_windows_amd64\kobra-lan.exe --help
+```
+
+Because `kobra-lan.exe` is unsigned, Windows Defender SmartScreen may display a
+warning on first launch; proceed ("More info" → "Run anyway") only after
+verifying `SHA256SUMS`. Default config and state locations remain
+`%USERPROFILE%\.config\kobra-lan` and `%USERPROFILE%\.local\share\kobra-lan\uploads`.
+Windows standalone binaries are offline-validated in CI (`windows-latest`); live
+printer hardware runs from Windows remain untested.
+
+### Local standalone binary build and offline acceptance
+
+PyInstaller is locked in a dedicated non-default `[dependency-groups]`
+`packaging` group in `pyproject.toml` and `uv.lock`, keeping package runtime
+dependencies (`Requires-Dist: cryptography>=41`, `requirements-runtime.txt`, and
+Debian `Depends`) completely unchanged. To build and verify a standalone archive
+locally on your current host platform:
+
+```sh
+UV_PROJECT_ENVIRONMENT=build/packaging-venv uv sync --locked --no-default-groups --group packaging --no-build --no-install-project
+build/packaging-venv/bin/python scripts/build_binary.py --output build/binary
+python3 scripts/accept_binary.py build/binary/kobra-lan-cli_<VERSION>_<target>.tar.gz <VERSION> \
+  --target <target> --report build/binary/<target>.json
+```
+
+On Intel macOS (`macos_x86_64`), upstream `cryptography>=49` no longer ships
+prebuilt macOS `x86_64` wheels, so building the hash-verified locked
+`cryptography` sdist locally requires Xcode Command Line Tools (C compiler),
+a Rust toolchain (`rustc` / `cargo`), and Homebrew `openssl@3`; omit
+`--no-build` and link statically against OpenSSL 3 (matching CI):
+
+```sh
+OPENSSL_DIR="$(brew --prefix openssl@3)" OPENSSL_STATIC=1 \
+  UV_PROJECT_ENVIRONMENT=build/packaging-venv uv sync --locked --no-default-groups --group packaging --no-install-project
+```
+
+On Linux with Docker available, pass `--docker-image debian:12-slim` to
+`scripts/accept_binary.py` to execute the extracted binary inside a Python-free
+container with `--network none`. On Windows, invoke
+`build\packaging-venv\Scripts\python.exe` with `--target windows_amd64` and the
+`.zip` path.
+
 ## macOS (arm64) source and wheel installation
 
 macOS on Apple Silicon (`arm64`) is validated offline in CI (`macos-latest`) for
 Python `>=3.11` source and wheel/venv installs, including native `zsh`
 completion runtime verification and `scripts/check_python.py` outside-checkout
-wheel acceptance. PyPI and Homebrew channels are not yet published, and GitHub
-Releases currently publishes only the Debian `.deb` and `SHA256SUMS` assets.
+wheel acceptance. PyPI and Homebrew channels are not yet published; for a
+zero-Python download, see
+[macOS standalone binaries](#macos-arm64--x86_64-standalone-binary).
 
 Apple's system `/usr/bin/python3` on macOS is Python 3.9, which is below
 `Requires-Python: >=3.11`. Install Python `>=3.11` first (for example via
@@ -214,10 +338,9 @@ current-user/token-owner DACL enforcement, symlink and NTFS directory-junction
 refusal, non-blocking OS file locking (`LockFileEx`), binary `O_BINARY` image
 preservation, and `scripts/check_python.py` outside-checkout wheel acceptance
 against hash-locked `win_amd64` wheels in `requirements-runtime.txt`. Live
-printer hardware runs from Windows remain untested. Standalone `.exe` release
-binaries (planned next across Linux `amd64`/`arm64`, macOS `arm64`/`x86_64`,
-and Windows `amd64`), PyPI, and `winget` channels are not yet published; GitHub
-Releases currently publishes only the Debian `.deb` and `SHA256SUMS` assets.
+printer hardware runs from Windows remain untested. PyPI and `winget` channels
+are not yet published; for a zero-Python download, see
+[Windows standalone binaries](#windows-amd64-standalone-binary).
 
 From PowerShell with Python `>=3.11` installed (for example via python.org or
 `uv`), create an isolated virtual environment and install the hash-locked
@@ -259,21 +382,31 @@ unchanged).
    `git push origin vX.Y.Z`. The workflow listens to all `v*` tags so unsupported
    formats fail visibly; final tags must exactly match the source version.
 3. The release workflow checks out the event commit, reruns offline tests and
-   source/wheel/Debian archive checks, and builds one candidate .deb. Both
-   disposable distribution jobs install that identical candidate with networking
-   disabled and emit digest-bound acceptance reports. Failed/missing acceptance
-   prevents the publish job and is also rejected by the publication helper.
+   source/wheel/Debian archive checks, builds one candidate `.deb`, and builds
+   standalone `--onefile` binary archives across all 5 targets (`linux_amd64`
+   and `linux_arm64` in `debian:12`, `macos_arm64` on `macos-latest`,
+   `macos_x86_64` on `macos-15-intel`, and `windows_amd64` on `windows-latest`).
+   Both disposable Debian distribution jobs (`debian13`, `ubuntu2404`) install
+   that identical `.deb` with networking disabled and emit digest-bound
+   acceptance reports, and all 5 standalone binary jobs run
+   `scripts/accept_binary.py` (using Python-free `debian:12-slim` with
+   `--network none` for Linux targets) to emit digest-bound proofs. Any failed
+   or missing proof among the 7 acceptance targets prevents the publish job and
+   is also rejected by the publication helper.
 4. Only the final publish job has `contents: write`, through the workflow's
    `GITHUB_TOKEN`. Other jobs have `contents: read`; no personal token or follow-up
    release-event workflow is required. Actions are pinned by commit. Runs for
    the same tag serialize without cancelling an active run.
-5. The publish job downloads the exact tested artifact and acceptance reports,
-   verifies `SHA256SUMS`, and checks that the remote tag resolves to the tested
+5. The publish job downloads the `.deb`, all 5 standalone binary archives, and
+   all 7 acceptance proofs, validates every artifact against its digest-bound
+   proof(s), assembles one unified canonically sorted `SHA256SUMS` covering all
+   6 release artifacts, and checks that the remote tag resolves to the tested
    commit (including annotated tags). It creates or recovers an unpublished draft
-   only for that exact tag/commit. It uploads
-   `kobra-lan-cli_X.Y.Z-1_all.deb` and `SHA256SUMS`, downloads both assets and
-   compares their complete bytes, then publishes. Notes come only from that
-   version's changelog section and identify the tag, commit and supported targets.
+   only for that exact tag/commit. It uploads all 6 artifacts plus the unified
+   `SHA256SUMS` (7 assets total), downloads every uploaded asset and compares
+   its complete bytes, then publishes. Notes come only from that version's
+   changelog section and identify the tag, commit, supported targets, and
+   unsigned standalone binary status.
 
 If validation or acceptance fails, inspect the failed job and fix the cause;
 there is no new public release. A malformed tag needs a correctly prepared final

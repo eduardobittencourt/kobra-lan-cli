@@ -263,3 +263,130 @@ jobs:
             --requirement requirements-runtime.txt --dest build\runtime-wheels
           build\python-builder\Scripts\python.exe scripts\check_python.py build\python-acceptance `
             --wheelhouse build\runtime-wheels
+
+  binary:
+    needs: unit
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux_amd64
+            runner: ubuntu-24.04
+            mode: linux-docker
+          - target: linux_arm64
+            runner: ubuntu-24.04-arm
+            mode: linux-docker
+          - target: macos_arm64
+            runner: macos-latest
+            mode: native
+          - target: macos_x86_64
+            runner: macos-15-intel
+            mode: native
+          - target: windows_amd64
+            runner: windows-latest
+            mode: windows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.13.5'
+      - name: Build and verify Linux standalone binary (debian:12 build, Python-free debian:12-slim acceptance)
+        if: matrix.mode == 'linux-docker'
+        env:
+          EXPECTED_TAG: ${{ inputs.expected-tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [ -n "$EXPECTED_TAG" ]; then
+            VERSION=$(python3 scripts/release_version.py --tag "$EXPECTED_TAG")
+          else
+            VERSION=$(python3 scripts/release_version.py)
+          fi
+          SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
+          UV_BIN=$(command -v uv)
+          mkdir -p build/binary reports
+          docker run --rm \
+            -v "$PWD:/work" -w /work \
+            -v "$UV_BIN:/usr/local/bin/uv:ro" \
+            -e VERSION="$VERSION" -e EXPECTED_TAG="$EXPECTED_TAG" \
+            -e TARGET="$TARGET" -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+            -e UV_PROJECT_ENVIRONMENT=/tmp/pkg-venv \
+            -e UV_CACHE_DIR=/tmp/uv-cache \
+            -e UV_PYTHON_INSTALL_DIR=/tmp/uv-python \
+            debian:12 sh -ec '
+              apt-get update
+              apt-get install -y --no-install-recommends binutils ca-certificates
+              uv python install 3.12
+              uv sync --locked --python 3.12 --no-default-groups --group packaging --no-build --no-install-project
+              if [ -n "$EXPECTED_TAG" ]; then
+                /tmp/pkg-venv/bin/python scripts/build_binary.py --output build/binary --target "$TARGET" \
+                  --tag "$EXPECTED_TAG" --source-date-epoch "$SOURCE_DATE_EPOCH"
+              else
+                /tmp/pkg-venv/bin/python scripts/build_binary.py --output build/binary --target "$TARGET" \
+                  --source-date-epoch "$SOURCE_DATE_EPOCH"
+              fi
+            '
+          docker pull debian:12-slim
+          python3 scripts/accept_binary.py "build/binary/kobra-lan-cli_${VERSION}_${TARGET}.tar.gz" "$VERSION" \
+            --target "$TARGET" --docker-image debian:12-slim --report "reports/${TARGET}.json"
+      - name: Build and verify macOS standalone binary
+        if: matrix.mode == 'native'
+        env:
+          EXPECTED_TAG: ${{ inputs.expected-tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          uname -m
+          uv python install 3.12
+          if [ "$TARGET" = "macos_x86_64" ]; then
+            # Upstream cryptography>=49 dropped prebuilt macOS x86_64 wheels;
+            # build the hash-verified locked sdist with static OpenSSL.
+            OPENSSL_DIR="$(brew --prefix openssl@3)" OPENSSL_STATIC=1 \
+              uv sync --locked --python 3.12 --no-default-groups --group packaging --no-install-project
+          else
+            uv sync --locked --python 3.12 --no-default-groups --group packaging --no-build --no-install-project
+          fi
+          if [ -n "$EXPECTED_TAG" ]; then
+            VERSION=$(.venv/bin/python scripts/release_version.py --tag "$EXPECTED_TAG")
+            .venv/bin/python scripts/build_binary.py --output build/binary --target "$TARGET" --tag "$EXPECTED_TAG"
+          else
+            VERSION=$(.venv/bin/python scripts/release_version.py)
+            .venv/bin/python scripts/build_binary.py --output build/binary --target "$TARGET"
+          fi
+          mkdir -p reports
+          .venv/bin/python scripts/accept_binary.py "build/binary/kobra-lan-cli_${VERSION}_${TARGET}.tar.gz" "$VERSION" \
+            --target "$TARGET" --report "reports/${TARGET}.json"
+      - name: Build and verify Windows standalone binary
+        if: matrix.mode == 'windows'
+        shell: pwsh
+        env:
+          EXPECTED_TAG: ${{ inputs.expected-tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          uv python install 3.12
+          uv sync --locked --python 3.12 --no-default-groups --group packaging --no-build --no-install-project
+          if ($env:EXPECTED_TAG) {
+            $version = (.venv\Scripts\python.exe scripts\release_version.py --tag $env:EXPECTED_TAG).Trim()
+            .venv\Scripts\python.exe scripts\build_binary.py --output build\binary --target $env:TARGET --tag $env:EXPECTED_TAG
+          } else {
+            $version = (.venv\Scripts\python.exe scripts\release_version.py).Trim()
+            .venv\Scripts\python.exe scripts\build_binary.py --output build\binary --target $env:TARGET
+          }
+          New-Item -ItemType Directory -Force -Path reports | Out-Null
+          .venv\Scripts\python.exe scripts\accept_binary.py "build\binary\kobra-lan-cli_${version}_$($env:TARGET).zip" "$version" `
+            --target $env:TARGET --report "reports\$($env:TARGET).json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
+          path: build/binary/kobra-lan-cli_*
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: acceptance-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
+          path: reports/*.json
+          if-no-files-found: error
+          retention-days: 7
