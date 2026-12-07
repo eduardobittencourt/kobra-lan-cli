@@ -5,14 +5,14 @@ development. Versioned packages support testing and feedback within the recorded
 hardware limits; they do not establish a stable API or a complete validated print
 cycle. Published downloads are listed on
 [GitHub Releases](https://github.com/eduardobittencourt/kobra-lan-cli/releases).
-Only a public version with its `.deb`, standalone binary archives (attached starting with tagged releases after `0.7.0`), and `SHA256SUMS` assets is an available
+Only a public version with its `.deb`, standalone binary archives (attached starting with `0.8.0`), and `SHA256SUMS` assets is an available
 package release; source versions, merged PRs and CI artifacts are not publication.
 
 The source of truth is the literal `__version__` in `kobra_lan/__init__.py`.
 Python metadata and `kobra-lan --version` derive from it. A release accepts only
-final `X.Y.Z` versions (for example `0.7.0`), matching `vX.Y.Z` tags and Debian
-version `X.Y.Z-1`. Leading zeroes, prereleases (`0.7.0-rc.1`, `0.7.0rc1`) and
-build metadata (`0.7.0+build`) fail validation. They need explicit Python/Debian
+final `X.Y.Z` versions (for example `0.8.0`), matching `vX.Y.Z` tags and Debian
+version `X.Y.Z-1`. Leading zeroes, prereleases (`0.8.0-rc.1`, `0.8.0rc1`) and
+build metadata (`0.8.0+build`) fail validation. They need explicit Python/Debian
 ordering rules before they can be supported. Do not use packaging-only revisions:
 changed published bytes require a new application version.
 
@@ -31,7 +31,7 @@ migration and hardware limitations in `CHANGELOG.md` under `## X.Y.Z`. Update th
 literal version, move the relevant Unreleased notes into that section, then run:
 
 ```sh
-python3 scripts/release_version.py --tag v0.7.0  # after setting version 0.7.0
+python3 scripts/release_version.py --tag v0.8.0  # after setting version 0.8.0
 python3 -m unittest discover -s tests -v
 ```
 
@@ -59,10 +59,10 @@ apt-get update
 apt-get install --no-install-recommends build-essential debhelper dh-sequence-python3 \
   pybuild-plugin-pyproject python3-all python3-setuptools python3-wheel \
   python3-build python3-venv python3-cryptography lintian
-python3 scripts/release_version.py --tag v0.7.0
-python3 scripts/build_deb.py --output build/debian --tag v0.7.0
-python3 scripts/check_deb.py build/debian/kobra-lan-cli_0.7.0-1_all.deb
-lintian build/debian/kobra-lan-cli_0.7.0-1_all.deb
+python3 scripts/release_version.py --tag v0.8.0
+python3 scripts/build_deb.py --output build/debian --tag v0.8.0
+python3 scripts/check_deb.py build/debian/kobra-lan-cli_0.8.0-1_all.deb
+lintian build/debian/kobra-lan-cli_0.8.0-1_all.deb
 (cd build/debian && sha256sum --check SHA256SUMS)
 python3 scripts/check_python.py build/python-acceptance
 ```
@@ -137,11 +137,11 @@ performed by `kobra-lan` itself.
 
 Download the package and `SHA256SUMS` from the same GitHub version release into
 an empty directory, verify, and install the local package. The example uses
-0.7.0; use the actual `.deb` filename from your selected release:
+0.8.0; use the actual `.deb` filename from your selected release:
 
 ```sh
 sha256sum --ignore-missing --check SHA256SUMS
-sudo apt install ./kobra-lan-cli_0.7.0-1_all.deb
+sudo apt install ./kobra-lan-cli_0.8.0-1_all.deb
 /usr/bin/kobra-lan --version
 /usr/bin/kobra-lan --help
 command -v kobra-lan
@@ -172,7 +172,7 @@ command consumers. Package validation does not authorize a live migration.
 
 ## Standalone release binaries (Linux, macOS, Windows)
 
-Tagged releases after `0.7.0` attach standalone `--onefile` executables built
+Tagged releases starting with `0.8.0` attach standalone `--onefile` executables built
 from the single Python codebase (`kobra_lan`) with PyInstaller for five desktop
 targets alongside the Debian `.deb` and one unified `SHA256SUMS`:
 
@@ -527,3 +527,44 @@ Runtime dependencies remain unchanged (`python3 >= 3.11` and
 `Suggests: ffmpeg` for `camera snapshot`). Creating the `v0.7.0` tag and
 publishing the release remain explicit maintainer actions through the gated
 workflow above after code review and package checks pass.
+
+## Light control, file previews, Windows amd64, and standalone binaries preview 0.8.0
+
+Version 0.8.0 is an additive experimental 0.x preview with no breaking CLI,
+JSON, configuration, or local-state changes relative to 0.7.0. Existing private
+profiles (defaulting cleanly to `qualification_tier: "qualified"` when omitted),
+credentials, upload receipts/markers, canonical attempt-keyed start
+receipts/markers, watch observations, and shared `--state-dir` `.device.lock`
+leases remain compatible in place without migration.
+
+This release expands Kobra X daily observation and control, broadens read-only
+LAN-family diagnostics, qualifies Windows (`amd64`), and introduces
+cross-platform standalone release binaries: continuous `print watch` phase
+tracking (`preparing`, filament-change, `printing`, `paused`, `resuming`,
+`stopping`, sanitized `stderr` progress with `--quiet`, bounded clock-skew
+tolerance), reversible chamber light control (`light status|on|off` omitting
+`--execute` while retaining fresh qualification and `.device.lock`), enriched
+`status`/`slots list`/`print watch` telemetry, Kobra X firmware `2.0.2.8`
+qualification (`hardware_light_validated: true`,
+`hardware_camera_validated: true`, `hardware_preview_validated: true`, with
+mutating print/file commands and discovery remaining unvalidated on `2.0.2.8`
+until observed live), read-only PNG `files preview` and push-only
+`storage`/`network` diagnostics, opt-in `--experimental-model` read-only pairing
+for known LAN-family models (`20024`–`20029`) with generalized read-only
+`slots list` (onboard, single-spool, and external ACE), native Windows (`amd64`)
+offline CI qualification (`kobra_lan/fs.py` with protected DACLs, NTFS
+junction refusal, `LockFileEx`, and `O_BINARY`), and five unsigned standalone
+`--onefile` binary archives (`linux_amd64`, `linux_arm64`, `macos_arm64`,
+`macos_x86_64`, `windows_amd64`) published alongside the `.deb` and one unified
+`SHA256SUMS`.
+
+Runtime dependencies remain unchanged (`python3 >= 3.11` and
+`python3-cryptography >= 41` / `cryptography>=41`, with PyInstaller isolated in
+the non-default `packaging` dependency group and Debian keeping optional
+`Suggests: ffmpeg` for `camera snapshot`). Live Windows LAN runs, mutating
+macOS runs, live hardware runs of standalone binaries, `linux_arm64`/`macos_x86_64`
+hardware runs, mutating Kobra X `2.0.2.8` print/file operations, PyPI, `mise`,
+Homebrew, `winget`, and a hosted apt repository remain untested or unpublished.
+Creating the `v0.8.0` tag and publishing the release remain explicit maintainer
+actions through the gated workflow above after code review and package checks
+pass.

@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## 0.8.0
+
+- Experimental release for testing and feedback; the CLI and JSON automation
+  interface remain under active development. Breaking changes are expected
+  during 0.x and are documented per version.
+- Distribute a downloadable `.deb` (Debian 13 and Ubuntu 24.04, `amd64`), five
+  unsigned standalone `--onefile` binary archives (`linux_amd64`,
+  `linux_arm64`, `macos_arm64`, `macos_x86_64`, `windows_amd64`), and one
+  unified `SHA256SUMS` through GitHub Releases. Runtime dependencies remain
+  Python >=3.11 and `cryptography>=41` (standalone archives bundle their own
+  runtime without requiring system Python); Debian keeps optional
+  `Suggests: ffmpeg` for `camera snapshot`. macOS (`arm64`, Python `>=3.11`)
+  and Windows (`amd64`, Python `>=3.11`) are also validated in CI for source
+  checkout and local wheel/venv installs against hash-locked
+  `requirements-runtime.txt` wheels. PyPI, `mise`, Homebrew, `winget`, and a
+  hosted apt repository remain unpublished.
+- No breaking CLI, JSON, configuration, or local-state changes relative to
+  0.7.0. Existing private profiles (defaulting cleanly to
+  `qualification_tier: "qualified"` when omitted), credentials, upload
+  receipts/markers, canonical attempt-keyed start receipts/markers, watch
+  observations, and shared `--state-dir` `.device.lock` leases remain
+  compatible in place without migration.
 - Add standalone `--onefile` cross-platform release binaries and unified
   multi-asset release publication across Linux (`amd64`, `arm64`), macOS
   (`arm64`, `x86_64`), and Windows (`amd64`) without changing runtime package
@@ -61,9 +83,39 @@
     job to `.github/workflows/package-checks.yml`.
   - Document Windows (`amd64`) source/wheel/venv installation, home-directory
     defaults, offline CI validation status, untested live Windows LAN hardware
-    boundary, and planned follow-up standalone release binaries across
-    `docs/compatibility.md`, `docs/releases.md`, `docs/development.md`,
-    `README.md`, and `ROADMAP.md`.
+    boundary, and standalone release binaries across `docs/compatibility.md`,
+    `docs/releases.md`, `docs/development.md`, `README.md`, and `ROADMAP.md`.
+- Add an opt-in experimental read-only LAN-family tier and generalize
+  read-only `slots list` across filament-box topologies without weakening Kobra
+  X safety boundaries or adding telemetry:
+  - Introduce a centralized two-tier qualification model in
+    `kobra_lan/qualification.py` (`qualified` default for Kobra X `20030` and
+    opt-in `experimental_readonly` for known Anycubic LAN-family models
+    `20024` Kobra 3, `20025` Kobra S1, `20026` Kobra 3 Max, `20027` Kobra 3 V2,
+    `20028` Kobra 4, and `20029` Kobra S1 Max), accepting valid printable ASCII
+    firmware strings, forcing every `hardware_*_validated` flag to `false`, and
+    blocking all mutating commands (`light on|off`, `files upload|delete`,
+    `print plan|start|pause|resume|cancel`, and camera `startCapture` fallback)
+    with exit `2`.
+  - Add opt-in `printer pair --experimental-model` (requiring explicit
+    experimental read-only consent during TLS fingerprint confirmation and
+    persisting `qualification_tier: "experimental_readonly"` while leaving
+    default pairing strictly Kobra X only), surface `known_lan_family` in
+    `printer discover`, surface `qualification_tier` in `printer list|info` and
+    `doctor`, and allow strictly read-only commands (`doctor`, `status`,
+    `slots list`, `light status`, `camera status`, direct read-only
+    `camera snapshot|pipe`, `files list|info|preview`, `print watch`, and
+    offline `jobs list|info`) on `experimental_readonly` profiles.
+  - Generalize read-only `slots list` in `kobra_lan/filaments.py` across Kobra
+    X onboard four-slot boxes (`id: -1`, `box_kind: "onboard"`, preserving
+    existing keys plus additive `boxes`), single-spool printers
+    (`box_kind: "none"`), and single/chained external ACE units (`id >= 0`,
+    `box_kind: "external_ace"`, per-box sanitized metadata, and
+    `available_for_start: false`), while keeping `print plan` and `print start`
+    restricted to qualified Kobra X onboard slots.
+  - Add zero-telemetry community compatibility-report instructions across
+    `docs/compatibility.md`, `docs/pairing.md`, `docs/usage.md`, `README.md`,
+    `ROADMAP.md`, and `.github/ISSUE_TEMPLATE/compatibility.yml`.
 - Add read-only stored and active file PNG preview extraction and push-only
   storage/Wi-Fi diagnostic telemetry without weakening safety or backward
   compatibility:
@@ -89,6 +141,32 @@
     offline `jobs info <observation-id>` validates and surfaces persisted
     `diagnostics` while preserving legacy observations untouched and flagging
     malformed `diagnostics` as `incomplete`.
+- Add chamber light control, enriched read-only telemetry, and Kobra X firmware
+  `2.0.2.8` qualification without breaking 0.7.0 CLI, JSON, configuration, or
+  local-state contracts:
+  - Add `kobra_lan/light.py` (added to the Python and Debian packaging
+    `MODULES` allowlist) providing read-only `light status` and reversible
+    single-shot `light on` / `light off` (omitting `--execute` while keeping
+    fresh Kobra X qualification, shared `.device.lock`, pre-flight no-op
+    detection, single-shot MQTT `light / control` publish, and bounded post-ACK
+    `light / query` confirmation; `experimental: true`,
+    `hardware_light_validated: true` on FW `2.0.2.8`, `false` on `2.0.2.2`),
+    wired into CLI help, man page, and offline `bash`/`zsh`/`fish` completions.
+  - Enrich read-only `status` with additive sanitized `fans` (`fan_speed_pct`,
+    `aux_fan_speed_pct`), `print_speed`, active-job `remain_time`/`print_time`/
+    `supplies_usage`, graceful-fallback `light`, and `peripherals`
+    (`camera_present`, `multi_color_box_present`, `usb_disk_present`), enrich
+    `slots list` with box-level `loaded_slot`/`box_status` and per-slot
+    `remaining_pct`/`weight_g`/`sku`, and enrich `print watch` live `stderr`
+    progress and final `telemetry` summary with fan speeds, print speed mode,
+    and latest temperatures.
+  - Qualify Kobra X model `20030` firmware `2.0.2.8` alongside `2.0.2.2` with
+    per-firmware hardware-validation tracking in `kobra_lan/qualification.py`
+    (`hardware_light_validated: true`, `hardware_camera_validated: true`, and
+    `hardware_preview_validated: true` on `2.0.2.8`; `hardware_start_validated`,
+    `hardware_control_validated`, `hardware_delete_validated`, and
+    `hardware_discovery_validated` remain `false` on `2.0.2.8` until observed
+    live).
 - Improve `print watch` continuous observation and firmware `2.0.2.2` state
   coverage without weakening outcome honesty or redaction guarantees:
   - Track active Kobra X model `20030` / firmware `2.0.2.2` jobs continuously
@@ -118,6 +196,17 @@
   - Accept persisted watch observations in `paused` and `stopping` phases
     alongside `preparing` and `printing` in offline `jobs list` and `jobs info`
     without altering existing observation files.
+- Preserve private profiles, credentials, receipts, attempt markers, watch
+  observations, and permissions during normal operations and package upgrades.
+  Never clear markers or automatically repeat uncertain actions. Hardware
+  qualification covers Kobra X model `20030` on firmware `2.0.2.2` (full
+  everyday print cycle, discovery, delete, and camera) and firmware `2.0.2.8`
+  (`light`, `camera`, and `files preview`, with mutating print/file operations
+  and discovery remaining unvalidated on `2.0.2.8` until observed live), plus
+  opt-in `experimental_readonly` inspection for known LAN-family models
+  `20024`–`20029` with all `hardware_*_validated` flags `false` and all
+  mutations blocked; package installation does not pair, upload, start a print,
+  or migrate a live checkout installation.
 
 ## 0.7.0
 
