@@ -1,6 +1,5 @@
 """Offline unit tests for single-shot MQTT print lifecycle controls."""
 import json
-import os
 import socket
 import time
 import unittest
@@ -647,7 +646,7 @@ class MQTTQueryFreshnessTests(unittest.TestCase):
             def sendall(self, data, flags=0):
                 raise TimeoutError("puback send stalled")
 
-        failing = FailingSendSock(fileno=os.dup(left.fileno()))
+        failing = FailingSendSock(fileno=socket.dup(left.fileno()))
         self.addCleanup(failing.close)
         client = MQTT(config(), timeout=2)
         client.sock = failing

@@ -879,12 +879,29 @@ def _feed_flv_to_ffmpeg(proc, conn, response, first_chunk, deadline):
             pass
 
 
+def _kill_ffmpeg_process(proc):
+    if proc.poll() is not None:
+        return
+    if fs.IS_WINDOWS:
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
 def _finish_ffmpeg(proc, deadline):
     remaining = max(0.1, deadline - time.monotonic())
     try:
         proc.wait(timeout=remaining)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        _kill_ffmpeg_process(proc)
         proc.wait()
         raise CameraOperationError("Timed out decoding camera snapshot") from None
     if proc.returncode != 0:
@@ -927,16 +944,15 @@ def _decode_snapshot_with_ffmpeg(ffmpeg_bin, image_format, conn, response, first
     watchdog = None
     if fs.IS_WINDOWS:
         wait_s = max(0.01, deadline - time.monotonic())
-        watchdog = threading.Timer(wait_s, proc.kill)
+        watchdog = threading.Timer(wait_s, _kill_ffmpeg_process, args=(proc,))
         watchdog.daemon = True
         watchdog.start()
     try:
         _feed_flv_to_ffmpeg(proc, conn, response, first_chunk, deadline)
         _finish_ffmpeg(proc, deadline)
     except BaseException:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
+        _kill_ffmpeg_process(proc)
+        proc.wait()
         raise
     finally:
         if watchdog is not None:

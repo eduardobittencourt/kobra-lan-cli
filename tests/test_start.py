@@ -674,7 +674,11 @@ class StartTests(unittest.TestCase):
         self.assertNotEqual(latest, previous)
         successor = marker.parent/(latest + '.attempt')
         self.assertEqual(json.loads(successor.read_text())['previous_attempt_id'], previous)
-        self.assertEqual(stat.S_IMODE(successor.stat().st_mode), 0o600)
+        if fs.IS_WINDOWS:
+            self.assertTrue(fs.is_dacl_protected(successor))
+            self.assertTrue(fs._win_is_private_acl(successor))
+        else:
+            self.assertEqual(stat.S_IMODE(successor.stat().st_mode), 0o600)
         self.assertFalse(successor.with_suffix('.json').exists())
         self.assertEqual(self.invoke_route('start', digest=digest, previous=previous)[0], 2)
         self.assertEqual(self.invoke_route('plan', previous=latest)[0], 2)

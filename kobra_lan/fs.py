@@ -676,11 +676,8 @@ def check_private_file(
             raise error_cls(msg)
         if require_single_link and info.nNumberOfLinks != 1:
             raise error_cls(msg)
-        fd_identity = (
-            info.dwVolumeSerialNumber,
-            (info.nFileIndexHigh << 32) | info.nFileIndexLow,
-        )
-        if (st.st_dev, st.st_ino) != fd_identity:
+        fd_st = os.fstat(fd)
+        if (st.st_dev, st.st_ino) != (fd_st.st_dev, fd_st.st_ino):
             raise error_cls(msg)
         if not _win_is_private_acl(path):
             raise error_cls(msg)
@@ -693,6 +690,22 @@ def check_private_file(
         or stat.S_IMODE(current.st_mode) != 0o600
         or (require_single_link and current.st_nlink != 1)
     ):
+        raise error_cls(msg)
+
+
+def check_private_file_path(path, *, error_cls=PrivateStorageError, message=None):
+    """Validate private permissions for an existing config or PEM file path across platforms."""
+    target = Path(path)
+    if IS_WINDOWS:
+        msg = message or DEFAULT_WINDOWS_PRIVATE_MESSAGE
+        st = os.lstat(target)
+        if is_reparse_or_symlink(st) or not stat.S_ISREG(st.st_mode):
+            raise error_cls(msg)
+        if not _win_is_private_acl(target):
+            raise error_cls(msg)
+        return
+    msg = message or DEFAULT_PRIVATE_MESSAGE
+    if stat.S_IMODE(target.stat().st_mode) & 0o077:
         raise error_cls(msg)
 
 

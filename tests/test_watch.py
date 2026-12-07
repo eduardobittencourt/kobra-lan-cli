@@ -725,8 +725,14 @@ class WatchCliTests(unittest.TestCase):
         digest = hashlib.sha256(b"SyntheticDefault").hexdigest()
         obs_dir = self.state_dir / "observations" / digest[:16]
         obs_file = obs_dir / f"{obs_id}.json"
-        self.assertEqual(stat.S_IMODE(obs_dir.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(obs_file.stat().st_mode), 0o600)
+        if fs.IS_WINDOWS:
+            self.assertTrue(fs.is_dacl_protected(obs_dir))
+            self.assertTrue(fs._win_is_private_acl(obs_dir))
+            self.assertTrue(fs.is_dacl_protected(obs_file))
+            self.assertTrue(fs._win_is_private_acl(obs_file))
+        else:
+            self.assertEqual(stat.S_IMODE(obs_dir.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(obs_file.stat().st_mode), 0o600)
         saved = json.loads(obs_file.read_text())
         self.assertEqual(saved, {
             "version": 1,
@@ -832,7 +838,11 @@ class WatchCliTests(unittest.TestCase):
                 obs_id = envelope["result"]["observation_id"]
                 obs_path = self.state_dir / "observations" / digest[:16] / f"{obs_id}.json"
                 raw_text = obs_path.read_text()
-                self.assertEqual(stat.S_IMODE(obs_path.stat().st_mode), 0o600)
+                if fs.IS_WINDOWS:
+                    self.assertTrue(fs.is_dacl_protected(obs_path))
+                    self.assertTrue(fs._win_is_private_acl(obs_path))
+                else:
+                    self.assertEqual(stat.S_IMODE(obs_path.stat().st_mode), 0o600)
                 for forbidden in ("SYNTHETIC_TOKEN", "SYNTHETIC_SECRET", "SYNTHETIC_RAW_TELEMETRY", "BEGIN PRIVATE KEY"):
                     self.assertNotIn(forbidden, raw_text)
                 saved = json.loads(raw_text)

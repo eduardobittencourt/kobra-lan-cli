@@ -1,9 +1,9 @@
 import ipaddress
 import json
-import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import fs
 from .qualification import (
     KOBRA_X,
     QUALIFICATION_TIER_QUALIFIED,
@@ -38,9 +38,10 @@ class Config:
 
     @classmethod
     def load(cls, path: Path):
-        if stat.S_IMODE(path.stat().st_mode) & 0o077:
-            raise ProtocolError("Config must have permissions 0600")
-        config = cls(**json.loads(path.read_text()))
+        fs.check_private_file_path(
+            path, error_cls=ProtocolError, message="Config must have permissions 0600"
+        )
+        config = cls(**json.loads(path.read_text(encoding="utf-8")))
         return config.validate()
 
     def validate(self):
@@ -65,7 +66,10 @@ class Config:
             raise ProtocolError("TLS SHA-256 pin is required")
         bytes.fromhex(config.tls_sha256)
         for filename in [config.client_cert, config.client_key]:
-            if stat.S_IMODE(Path(filename).stat().st_mode) & 0o077:
-                raise ProtocolError("Client certificate/key must have permissions 0600")
+            fs.check_private_file_path(
+                filename,
+                error_cls=ProtocolError,
+                message="Client certificate/key must have permissions 0600",
+            )
         return config
 
