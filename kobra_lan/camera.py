@@ -805,6 +805,7 @@ def _wait_fd_writable(fd, deadline, proc):
 
 
 _REAL_OS_WRITE = os.write
+_WINDOWS_PIPE_WRITE_CHUNK = 1024
 _WIN_ERROR_BROKEN_PIPE = 109
 _WIN_ERROR_NO_DATA = 232
 _WIN_ERROR_OPERATION_ABORTED = 995
@@ -836,7 +837,7 @@ def _write_chunk_windows(fd, chunk, total_written):
 def _write_fd_windows_unbounded(fd, view):
     total_written = 0
     while view:
-        written, ok = _write_chunk_windows(fd, view[:4096], total_written)
+        written, ok = _write_chunk_windows(fd, view[:_WINDOWS_PIPE_WRITE_CHUNK], total_written)
         total_written += written
         if not ok or written <= 0:
             return total_written, False
@@ -849,7 +850,9 @@ def _windows_write_worker(fd, view, cancel, done, state):
     remaining_view = view
     try:
         while remaining_view and not cancel.is_set():
-            written, ok = _write_chunk_windows(fd, remaining_view[:4096], state["written"])
+            written, ok = _write_chunk_windows(
+                fd, remaining_view[:_WINDOWS_PIPE_WRITE_CHUNK], state["written"]
+            )
             state["written"] += written
             if not ok or written <= 0:
                 return
