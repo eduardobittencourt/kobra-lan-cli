@@ -42,7 +42,7 @@ manages private access locally and establishes explicit trust.
 reads HTTP identity and pinned MQTT info (including fans, print_speed,
 best-effort light and peripherals, plus additive storage and network blocks
 that populate live when emitted by firmware and degrade cleanly to null on idle
-firmware 2.0.2.2/2.0.2.8 without reading --state-dir).
+firmware 2.0.2.2/2.0.2.8/2.0.3.0 without reading --state-dir).
 .B files list|info|preview
 are read-only network observations.
 .B files info NAME
@@ -57,7 +57,7 @@ supplied. Output paths must end in .png inside an existing non-symlink
 directory and refuse symlinks or existing files unless --overwrite is passed.
 PNG structure is validated purely in Python before atomic publication
 (experimental: true; hardware_preview_validated: true on firmware 2.0.2.8 and
-false on 2.0.2.2).
+2.0.3.0, false on 2.0.2.2).
 .B slots list
 is a read-only onboard four-slot filament inventory query over one pinned MQTT
 session on Kobra X model 20030 / firmware 2.0.2.2 (idle or printing) without
@@ -75,7 +75,7 @@ in the target state), publish at most one non-replaying MQTT light/control
 command, and run bounded post-ACK light/query confirmation
 (light_observed_on|off, light_acknowledged_unconfirmed, light_rejected, or
 light_uncertain_no_retry; experimental: true, hardware_light_validated: true on
-firmware 2.0.2.8 and false on 2.0.2.2).
+firmware 2.0.2.8 and false on 2.0.2.2 and 2.0.3.0).
 .B camera status
 is a strictly read-only camera inspection over one pinned MQTT session
 (info and peripherie) on Kobra X model 20030 / firmware 2.0.2.2
@@ -128,8 +128,8 @@ use --reprint-from PREVIOUS_ATTEMPT_ID on both print plan and print start,
 and use the separately reviewed reprint hash. A predecessor is consumed at
 most once. Never retry an uncertain start or remove its reservation.
 .B print watch [--timeout SECONDS] [--quiet]
-observes a job already active on Kobra X model 20030 / firmware 2.0.2.2 or
-2.0.2.8 over one pinned MQTT session. The timeout accepts 1 to 259200 seconds
+observes a job already active on Kobra X model 20030 / firmware 2.0.2.2,
+2.0.2.8, or 2.0.3.0 over one pinned MQTT session. The timeout accepts 1 to 259200 seconds
 and defaults to 86400; --quiet suppresses sanitized live stderr progress. While
 polling fresh info reports, it passively captures validated push-only storage
 (total_mb, used_mb) and network (wifi_signal_dbm) diagnostics from non-retained

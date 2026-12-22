@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 QUALIFIED_FIRMWARE = "2.0.2.2"
-QUALIFIED_FIRMWARES = frozenset({"2.0.2.2", "2.0.2.8"})
+QUALIFIED_FIRMWARES = frozenset({"2.0.2.2", "2.0.2.8", "2.0.3.0"})
 QUALIFICATION_TIER_QUALIFIED = "qualified"
 QUALIFICATION_TIER_EXPERIMENTAL_READONLY = "experimental_readonly"
 QUALIFICATION_TIERS = frozenset(
@@ -17,6 +17,7 @@ QUALIFICATION_TIERS = frozenset(
 )
 _FW_2_0_2_2 = frozenset({"2.0.2.2"})
 _FW_2_0_2_8 = frozenset({"2.0.2.8"})
+_FW_PREVIEW_VALIDATED = frozenset({"2.0.2.8", "2.0.3.0"})
 _PLA_HIGH_SPEED_MATERIALS = frozenset({"PLA High Speed"})
 _PETG_MATERIALS = frozenset({"PETG"})
 _SINGLE_SLOT_1 = frozenset({((0, 1),)})
@@ -129,7 +130,7 @@ KOBRA_X = PrinterQualification(
     camera_validated_firmwares=QUALIFIED_FIRMWARES,
     discovery_validated_firmwares=_FW_2_0_2_2,
     light_validated_firmwares=_FW_2_0_2_8,
-    preview_validated_firmwares=_FW_2_0_2_8,
+    preview_validated_firmwares=_FW_PREVIEW_VALIDATED,
     chamber_light_type=3,
 )
 

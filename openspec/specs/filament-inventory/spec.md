@@ -10,7 +10,7 @@ Provide read-only visibility into the qualified Kobra X onboard four-slot filame
 `slots list` SHALL resolve the selected printer and open at most one pinned MQTT session without writing local state or publishing mutating commands. Over that session it SHALL verify a fresh `info` report matching the profile's qualification tier (`qualified` Kobra X or `experimental_readonly` known LAN-family model) without requiring idle state, query `multiColorBox / getInfo` (plus `peripherie` when confirming no box), and emit one sanitized inventory result.
 
 #### Scenario: Inspect slots on an idle or printing qualified printer
-- **WHEN** `slots list` targets a qualified Kobra X (`Anycubic Kobra X`, firmware `2.0.2.2` or `2.0.2.8`) that is idle or actively printing and reports the onboard four-slot box (`id == -1`, four unique slot indices `0..3`)
+- **WHEN** `slots list` targets a qualified Kobra X (`Anycubic Kobra X`, firmware `2.0.2.2`, `2.0.2.8`, or `2.0.3.0`) that is idle or actively printing and reports the onboard four-slot box (`id == -1`, four unique slot indices `0..3`)
 - **THEN** the CLI exits 0, returns one sanitized inventory result in text or root `--json` format, leaves all local state untouched, and succeeds whether the printer is idle or busy
 
 #### Scenario: Unqualified model, firmware, or external box topology

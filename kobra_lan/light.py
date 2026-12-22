@@ -2,10 +2,10 @@
 
 Protocol reference: KX-Bridge f0ce700fbcc9b3aed54f1a142b4e0318bc11638e and
 stribor/anycubic_kobrax 9e22712454b5c65fec6e33c92fd894a61f7f4d6f.
-`light / query` was observed live on Kobra X model 20030 / FW 2.0.2.2 and 2.0.2.8;
+`light / query` was observed live on Kobra X model 20030 / FW 2.0.2.2, 2.0.2.8, and 2.0.3.0;
 `light / control` on/off transitions and optical camera confirmation were observed
 live on Kobra X model 20030 / FW 2.0.2.8 on 2026-11-28 (hardware_light_validated=True
-on 2.0.2.8, False on 2.0.2.2).
+on 2.0.2.8, False on 2.0.2.2 and 2.0.3.0).
 """
 from contextlib import ExitStack
 import hashlib

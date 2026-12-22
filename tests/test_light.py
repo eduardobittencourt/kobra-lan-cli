@@ -86,6 +86,7 @@ class LightStatusTests(unittest.TestCase):
         for printer_state, firmware, expected_validated, raw_status, brightness, expected_state in (
             ("free", "2.0.2.2", False, 0, 0, "off"),
             ("busy", "2.0.2.8", True, 1, 100, "on"),
+            ("free", "2.0.3.0", False, 0, 0, "off"),
         ):
             with self.subTest(printer_state=printer_state, firmware=firmware, expected_state=expected_state):
                 self.client.reset_mock()

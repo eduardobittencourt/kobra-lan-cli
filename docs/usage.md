@@ -45,7 +45,7 @@ from a filename or network acknowledgement.
 | `printer use` | `name`, `default` |
 | `printer remove` | `name`, `registration_removed`, `deleted_files`, `preserved_files`, cleanup outcome |
 | `doctor` | Inner `version: 1`, safe `target` (including `qualification_tier`), ordered `checks`, `healthy` |
-| `status` | `qualification_tier`, `identity`, sanitized `info`, `fans` (`part_pct`, `aux_pct`), `print_speed` (`mode`, `label`), best-effort `light` (`present`, `state`, `brightness`, `light_type`), best-effort `peripherals` (`camera_present`, `multi_color_box_present`, `usb_disk_present`), additive `storage` (`total_mb`, `used_mb`) and `network` (`wifi_signal_dbm`) (populated live when emitted in `info`, `null` on idle FW `2.0.2.2`/`2.0.2.8`), nullable `print` (including validated `remain_time`, `print_time`, `supplies_usage`), and `last_print` |
+| `status` | `qualification_tier`, `identity`, sanitized `info`, `fans` (`part_pct`, `aux_pct`), `print_speed` (`mode`, `label`), best-effort `light` (`present`, `state`, `brightness`, `light_type`), best-effort `peripherals` (`camera_present`, `multi_color_box_present`, `usb_disk_present`), additive `storage` (`total_mb`, `used_mb`) and `network` (`wifi_signal_dbm`) (populated live when emitted in `info`, `null` on idle FW `2.0.2.2`/`2.0.2.8`/`2.0.3.0`), nullable `print` (including validated `remain_time`, `print_time`, `supplies_usage`), and `last_print` |
 | `slots list` | `device_digest`, `qualification_tier`, `model`, `firmware`, `printer_state`, box summary (`box_id`, `box_kind`: `"onboard"`, `"none"`, or `"external_ace"`, `slot_count`, `loaded_count`, nullable `loaded_slot`, nullable `box_status`), ordered `slots` (`slot`, `ams_index`, `status`, `status_label`, `available_for_start`, nullable `material_type`, `color_rgb`, `color_hex`, `remaining_pct`, `weight_g`, `sku`, plus `box_id` on external ACE), and `boxes` array |
 | `light status` | `device_digest`, `qualification_tier`, `model`, `firmware`, `printer_state`, `light_present`, `light_state` (`"on"`, `"off"`, `"unknown"`), nullable `brightness` (`0..100`), nullable `light_type`, `experimental: true`, `hardware_light_validated` |
 | `light on\|off` | `action`, `wire_action` (`"control"`), `device_digest`, `model`, `firmware`, `printer_state`, `light_present`, `light_state`, nullable `brightness`, nullable `light_type`, `status` (`light_observed_on\|off`, `light_already_on\|off`, `light_acknowledged_unconfirmed`, `light_rejected`, or `light_uncertain_no_retry`), `experimental: true`, `hardware_light_validated`, `before`, `ack`, and `after` when available (blocked with exit 2 on `experimental_readonly`) |
@@ -148,11 +148,11 @@ kobra-lan --printer bench light off
 
 - **`light status`** is strictly read-only: it opens one pinned authenticated
   MQTT session without mutating printer or local state, verifies fresh
-  qualification for Kobra X model 20030 / firmware 2.0.2.2 or 2.0.2.8 (idle or
+  qualification for Kobra X model 20030 / firmware 2.0.2.2, 2.0.2.8, or 2.0.3.0 (idle or
   printing), queries `light / query`, and reports `light_present`, `light_state`
   (`"on"`, `"off"`, or `"unknown"`), validated `brightness` (`0..100`),
   `light_type` (`3` for the chamber LED), `experimental: true`, and centralized
-  `hardware_light_validated` (`true` on `2.0.2.8`, `false` on `2.0.2.2`).
+  `hardware_light_validated` (`true` on `2.0.2.8`, `false` on `2.0.2.2` and `2.0.3.0`).
 - **`light on` and `light off`** are reversible, non-destructive chamber LED
   controls and therefore omit `--execute` (reserving `--execute` for destructive
   or print-affecting commands such as `files upload|delete` and
@@ -161,7 +161,7 @@ kobra-lan --printer bench light off
   - Shared per-device locking (`.device.lock`) under `--state-dir`, preserving
     all existing profiles, upload/start receipts, attempt markers, and watch
     observations.
-  - Fresh Kobra X model 20030 / firmware 2.0.2.2 or 2.0.2.8 qualification and
+  - Fresh Kobra X model 20030 / firmware 2.0.2.2, 2.0.2.8, or 2.0.3.0 qualification and
     pre-flight `light / query` inspection over one pinned MQTT session. If the
     chamber LED is already in the requested state, the command exits 0 with
     `light_already_on` or `light_already_off` and publishes nothing.
@@ -176,7 +176,7 @@ kobra-lan --printer bench light off
     returns safe partial evidence and never resends automatically. Live `light
     on`/`off` transitions and optical `camera snapshot` confirmation were
     verified on Kobra X model `20030` / firmware `2.0.2.8` on 2026-11-28
-    (`hardware_light_validated: true` on `2.0.2.8`, `false` on `2.0.2.2`).
+    (`hardware_light_validated: true` on `2.0.2.8`, `false` on `2.0.2.2` and `2.0.3.0`).
 
 ## Inspect and capture camera video
 
@@ -191,11 +191,11 @@ kobra-lan camera pipe | ffplay -f flv -
 
 - **`camera status`** is strictly read-only: it opens one pinned authenticated
   MQTT session, verifies fresh qualification for Kobra X model 20030 / firmware
-  2.0.2.2 or 2.0.2.8, queries `info` and `peripherie`, and reports
+  2.0.2.2, 2.0.2.8, or 2.0.3.0, queries `info` and `peripherie`, and reports
   `camera_present`, `timelapse_supported`, `stream_url_announced`,
   `stream_protocol` (`"http-flv"`), `stream_port` (`18088`), `printer_state`,
   `experimental: true`, and centralized `hardware_camera_validated` (`true` on
-  both `2.0.2.2` and `2.0.2.8`). It never opens port `18088`, never mutates
+  `2.0.2.2`, `2.0.2.8`, and `2.0.3.0`). It never opens port `18088`, never mutates
   printer or local state, and never exposes stream URLs or tokens.
 - **Read-only-first acquisition with optional fallback**: `camera snapshot` and
   `camera pipe` verify fresh qualification and `camera == 1`, validate the
@@ -289,7 +289,7 @@ mutations, and zero `--state-dir` writes:
   (mutually exclusive); supplying neither or both exits 2 (`invalid_arguments`)
   before target lookup or network access.
 - `--kind preview` (default) extracts `file_details.png_image` (512×512
-  top-down plate PNG on Kobra X firmware `2.0.2.8`), falling back to
+  top-down plate PNG on Kobra X firmware `2.0.2.8` and `2.0.3.0`), falling back to
   `file_details.thumbnail` when `png_image` is empty and disclosing the
   selected field via `image_field` (`"png_image"` or `"thumbnail"`).
   `--kind thumbnail` strictly extracts `thumbnail` (260×260 isometric model
@@ -306,7 +306,7 @@ mutations, and zero `--state-dir` writes:
   `image_field`, `output_path`, `format: "png"`, `width`, `height`, `bytes`,
   `sha256`, `model`, `firmware`, `experimental: true`, and centralized
   `hardware_preview_validated` (`true` on Kobra X model `20030` / firmware
-  `2.0.2.8`, `false` on `2.0.2.2` and unqualified targets).
+  `2.0.2.8` and `2.0.3.0`, `false` on `2.0.2.2` and unqualified targets).
 
 ## Delete a stored file
 
@@ -317,11 +317,11 @@ kobra-lan --printer bench files delete old-model.gcode --execute
 
 Choose one root-level filename from `files list`. The command requires
 `--execute` and checks fresh identity and status on a pinned MQTT session for
-Kobra X model 20030 / firmware 2.0.2.2 or 2.0.2.8. It requires state `free`
+Kobra X model 20030 / firmware 2.0.2.2, 2.0.2.8, or 2.0.3.0. It requires state `free`
 with no active project and refuses an active target, a directory, or a name
 that is missing or appears more than once. The result carries `dry_run: false`,
 `experimental: true`, and centralized `hardware_delete_validated` (`true` on
-`2.0.2.2`, `false` on `2.0.2.8` and unqualified targets).
+`2.0.2.2`, `false` on `2.0.2.8`, `2.0.3.0`, and unqualified targets).
 
 The command sends once and waits for a correlated ACK and a successful delete
 report. It checks the root listing up to three times, waiting one second
@@ -466,8 +466,8 @@ kobra-lan --printer bench print cancel --execute --filename agent-model.gcode
 single-shot lifecycle controls (`experimental: true`,
 `hardware_control_validated: true` on Kobra X model 20030 / firmware 2.0.2.2,
 where live `pause`, `resume`, and `stop` transitions were validated on
-2026-11-23, and `false` on `2.0.2.8`). They act on the active job on a
-qualified Kobra X (model 20030 / firmware 2.0.2.2 or 2.0.2.8), including jobs
+2026-11-23, and `false` on `2.0.2.8` and `2.0.3.0`). They act on the active job on a
+qualified Kobra X (model 20030 / firmware 2.0.2.2, 2.0.2.8, or 2.0.3.0), including jobs
 started by another client.
 Because `resuming` and `stopping` on firmware `2.0.2.2` often exceed the
 bounded 5-second post-ACK polling window, `print resume` and `print cancel`
@@ -484,7 +484,7 @@ completes the transition shortly afterward.
   (`validation_failed`) before publishing.
 - **Strict pre-flight qualification and state preconditions:** Over one pinned
   MQTT session, the CLI verifies a fresh `info` report for Kobra X model 20030
-  / firmware 2.0.2.2 or 2.0.2.8 and consistent optional identifiers, then
+  / firmware 2.0.2.2, 2.0.2.8, or 2.0.3.0 and consistent optional identifiers, then
   enforces:
   - `print pause` (wire action `pause`): requires active `project.state == "printing"`.
   - `print resume` (wire action `resume`): requires `project.state == "paused"`.
@@ -538,8 +538,8 @@ kobra-lan --json --printer bench print watch --quiet
 ```
 
 Watch observes the job already active at startup on a qualified Kobra X model
-20030 / firmware 2.0.2.2 or 2.0.2.8 (active-print watch has been validated live
-on `2.0.2.2`; on `2.0.2.8`, only idle watch `no_active_job` has been verified
+20030 / firmware 2.0.2.2, 2.0.2.8, or 2.0.3.0 (active-print watch has been validated live
+on `2.0.2.2`; on `2.0.2.8` and `2.0.3.0`, only idle watch `no_active_job` has been verified
 live). It accepts jobs started from any client. It polls fresh
 `info` reports on one pinned MQTT connection and releases the managed profile
 lease as soon as that session is established. It requests status every five
@@ -567,7 +567,7 @@ ignored safely. When at least one storage or Wi-Fi scalar is captured during an
 active watch, the persisted `obs-*.json` file stores an optional sanitized
 `diagnostics` block (`storage`, `network`) alongside existing fields, while
 legacy observation files without `diagnostics` remain valid and untouched in
-`jobs list|info`. Because stock firmware `2.0.2.8` omits
+`jobs list|info`. Because stock firmware `2.0.2.8` and `2.0.3.0` omit
 `storage_total`, `storage_used`, and `wifi_signal` from all idle read-only
 queries (and idle `status` on `2.0.2.2` likewise omits them), `status` remains
 strictly stateless (never reading `--state-dir`) and degrades idle
@@ -942,6 +942,38 @@ Read-only firmware `2.0.2.8` preview and diagnostic telemetry probe on
   without reading `--state-dir`, while `print watch` passively captures and
   persists them into saved observations inspectable offline via `jobs info`.
 
+Read-only firmware `2.0.3.0` qualification verification on 2026-12-22 ran against
+idle Kobra X model `20030` reporting firmware `2.0.3.0` with zero printer
+mutations and an isolated `0700` `--state-dir` for idle `print watch`:
+- Read-only checks passed with exit `0`, identical wire schemas to `2.0.2.8`,
+  and zero secret/URL/token leakage: `doctor` (all 8 stages passed, `healthy:
+  true`, omitting optional MQTT `deviceId`/`modelId`/`modeId` as on
+  `2.0.2.2`/`2.0.2.8`), `status` (`fans`, `print_speed`, `light`,
+  `peripherals`, `info`, `identity`, `last_print`, and `null` idle
+  `storage`/`network`), `slots list` (onboard `id: -1`, 4 loaded `PLA High
+  Speed` slots, `loaded_slot: null`, `box_status: 1`, `remaining_pct: 100`,
+  `weight_g: 1000`, `sku: null`), `light status` (`light_type: 3`,
+  `light_state: "off"`, `brightness: 0`), `camera status` (`camera_present:
+  true`, `timelapse_supported: true`, `stream_url_announced: true`,
+  `stream_protocol: "http-flv"`, `stream_port: 18088`), `camera pipe
+  --max-bytes 65536 --no-start-capture` (`65536` bytes valid `FLV` direct,
+  empty `stderr`), `camera snapshot --no-start-capture` (both `1280×720` JPEG
+  and `1280×720` PNG in `direct` mode with `start_capture_used: false`,
+  `stop_capture_sent: false`), `files list`, `files info` (`preview_present:
+  true`, `thumbnail_present: true`), `files preview` (extracting distinct,
+  valid `512×512` `png_image` and `260×260` `thumbnail` PNGs across two stored
+  `.gcode` files), and idle `print watch --timeout 5` (`no_active_job`, zero
+  files written under `--state-dir`).
+- Idle `status / query` and `print / query` still timed out without returning
+  a report, confirming `storage_total`, `storage_used`, and `wifi_signal`
+  remain push-only on `2.0.3.0`. Read-only `printer discover` exited `0`
+  cleanly with empty `printers` (no SSDP response during the session).
+- Consequently, `hardware_camera_validated` and `hardware_preview_validated`
+  are `true` on `2.0.3.0`, while `hardware_light_validated`,
+  `hardware_start_validated`, `hardware_control_validated`,
+  `hardware_delete_validated`, and `hardware_discovery_validated` remain
+  `false` on `2.0.3.0` until observed live on that firmware.
+
 ## Saved target selection
 
 Use `kobra-lan printer list`, `printer info [name]` and `printer use <name>` for
@@ -969,7 +1001,7 @@ TCP success proves only that a port accepts connections, not protocol support.
 TLS pins are compared before MQTT credentials. One authenticated session requests
 only a fresh correlated `info` report. A busy/printing target can pass.
 Compatibility requires the fresh MQTT report to identify `Anycubic Kobra X`,
-qualified firmware (`2.0.2.2` or `2.0.2.8`) and a valid state. As in pairing, `deviceId`, `modelId` and
+qualified firmware (`2.0.2.2`, `2.0.2.8`, or `2.0.3.0`) and a valid state. As in pairing, `deviceId`, `modelId` and
 `modeId` are optional in this report; every supplied identifier must match the
 selected configuration. Every omitted optional identifier is named without failing:
 target trust still requires the saved TLS pin and successful MQTT authentication.
@@ -981,7 +1013,7 @@ fallback, additional query or trust update is performed.
 Each network stage has at most 12 seconds and all network work shares a
 60-second monotonic deadline. No reconnect, provisioning request, HTTP request,
 trust update or state write occurs. Compatibility requires matching Kobra X
-model 20030 / firmware 2.0.2.2 or 2.0.2.8 identity; a healthy connection does not expand
+model 20030 / firmware 2.0.2.2, 2.0.2.8, or 2.0.3.0 identity; a healthy connection does not expand
 hardware qualification or authorize a physical operation.
 
 The JSON `ok` envelope contains `result` even on failure: schema `version: 1`,

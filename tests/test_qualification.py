@@ -15,8 +15,8 @@ class QualificationRegistryTests(unittest.TestCase):
         self.assertEqual(q.KOBRA_X.model_name, "Anycubic Kobra X")
         self.assertEqual(q.KOBRA_X.short_name, "Kobra X")
         self.assertEqual(q.QUALIFIED_FIRMWARE, "2.0.2.2")
-        self.assertEqual(q.KOBRA_X.firmware_versions, frozenset({"2.0.2.2", "2.0.2.8"}))
-        self.assertEqual(q.QUALIFICATION_SUMMARY, "Kobra X model 20030 / firmware 2.0.2.2, 2.0.2.8")
+        self.assertEqual(q.KOBRA_X.firmware_versions, frozenset({"2.0.2.2", "2.0.2.8", "2.0.3.0"}))
+        self.assertEqual(q.QUALIFICATION_SUMMARY, "Kobra X model 20030 / firmware 2.0.2.2, 2.0.2.8, 2.0.3.0")
         self.assertIs(q.QUALIFIED_PRINTERS[20030], q.KOBRA_X)
 
         with self.assertRaises(TypeError):
@@ -57,6 +57,7 @@ class QualificationRegistryTests(unittest.TestCase):
         self.assertTrue(q.is_qualified_profile_firmware(None))
         self.assertTrue(q.is_qualified_profile_firmware("2.0.2.2"))
         self.assertTrue(q.is_qualified_profile_firmware("2.0.2.8"))
+        self.assertTrue(q.is_qualified_profile_firmware("2.0.3.0"))
         for bad in ("2.0.2.3", "", " 2.0.2.2", 2022, True):
             with self.subTest(bad=bad):
                 self.assertFalse(q.is_qualified_profile_firmware(bad))
@@ -72,6 +73,7 @@ class QualificationRegistryTests(unittest.TestCase):
         }
         self.assertIsNone(q.info_compatibility_issue(20030, "Synthetic01", base))
         self.assertIsNone(q.info_compatibility_issue(20030, "Synthetic01", {**base, "version": "2.0.2.8"}))
+        self.assertIsNone(q.info_compatibility_issue(20030, "Synthetic01", {**base, "version": "2.0.3.0"}))
         # Optional IDs may be omitted cleanly.
         self.assertIsNone(
             q.info_compatibility_issue(
@@ -240,6 +242,7 @@ class QualificationRegistryTests(unittest.TestCase):
             ("mismatched keys", dict(model_id=20030, firmware="2.0.2.2", slot_map={0: 1}, materials={1: "PLA High Speed"}, auto_leveling=True, vibration_compensation=False, flow_calibration=False)),
             ("unqualified firmware", dict(model_id=20030, firmware="2.0.2.3", slot_map={0: 1}, materials={0: "PLA High Speed"}, auto_leveling=True, vibration_compensation=False, flow_calibration=False)),
             ("unvalidated start on 2.0.2.8", dict(model_id=20030, firmware="2.0.2.8", slot_map={0: 1}, materials={0: "PLA High Speed"}, auto_leveling=True, vibration_compensation=False, flow_calibration=False)),
+            ("unvalidated start on 2.0.3.0", dict(model_id=20030, firmware="2.0.3.0", slot_map={0: 1}, materials={0: "PLA High Speed"}, auto_leveling=True, vibration_compensation=False, flow_calibration=False)),
             ("unqualified model", dict(model_id=20031, firmware="2.0.2.2", slot_map={0: 1}, materials={0: "PLA High Speed"}, auto_leveling=True, vibration_compensation=False, flow_calibration=False)),
             ("non-bool prep flag", dict(model_id=20030, firmware="2.0.2.2", slot_map={0: 1}, materials={0: "PLA High Speed"}, auto_leveling=1, vibration_compensation=False, flow_calibration=False)),
         )
@@ -262,12 +265,14 @@ class QualificationRegistryTests(unittest.TestCase):
 
         self.assertTrue(q.is_control_hardware_validated(20030, "2.0.2.2"))
         self.assertFalse(q.is_control_hardware_validated(20030, "2.0.2.8"))
+        self.assertFalse(q.is_control_hardware_validated(20030, "2.0.3.0"))
         self.assertFalse(q.is_control_hardware_validated(20030, "2.0.2.3"))
         self.assertFalse(q.is_control_hardware_validated(20031, "2.0.2.2"))
 
         self.assertTrue(q.KOBRA_X.delete_hardware_validated)
         self.assertTrue(q.is_delete_hardware_validated(20030, "2.0.2.2"))
         self.assertFalse(q.is_delete_hardware_validated(20030, "2.0.2.8"))
+        self.assertFalse(q.is_delete_hardware_validated(20030, "2.0.3.0"))
         self.assertFalse(q.is_delete_hardware_validated(20030, "2.0.2.3"))
         self.assertFalse(q.is_delete_hardware_validated(20031, "2.0.2.2"))
         self.assertFalse(q.is_delete_hardware_validated(20030, None))
@@ -276,6 +281,7 @@ class QualificationRegistryTests(unittest.TestCase):
         self.assertTrue(q.KOBRA_X.camera_hardware_validated)
         self.assertTrue(q.is_camera_hardware_validated(20030, "2.0.2.2"))
         self.assertTrue(q.is_camera_hardware_validated(20030, "2.0.2.8"))
+        self.assertTrue(q.is_camera_hardware_validated(20030, "2.0.3.0"))
         self.assertFalse(q.is_camera_hardware_validated(20030, "2.0.2.3"))
         self.assertFalse(q.is_camera_hardware_validated(20031, "2.0.2.2"))
         self.assertFalse(q.is_camera_hardware_validated(20030, None))
@@ -284,6 +290,7 @@ class QualificationRegistryTests(unittest.TestCase):
         self.assertTrue(q.KOBRA_X.discovery_hardware_validated)
         self.assertTrue(q.is_discovery_hardware_validated(20030, "2.0.2.2"))
         self.assertFalse(q.is_discovery_hardware_validated(20030, "2.0.2.8"))
+        self.assertFalse(q.is_discovery_hardware_validated(20030, "2.0.3.0"))
         self.assertFalse(q.is_discovery_hardware_validated(20030, "2.0.2.3"))
         self.assertFalse(q.is_discovery_hardware_validated(20031, "2.0.2.2"))
         self.assertFalse(q.is_discovery_hardware_validated(20030, None))
@@ -292,6 +299,7 @@ class QualificationRegistryTests(unittest.TestCase):
         self.assertTrue(q.KOBRA_X.light_hardware_validated)
         self.assertFalse(q.is_light_hardware_validated(20030, "2.0.2.2"))
         self.assertTrue(q.is_light_hardware_validated(20030, "2.0.2.8"))
+        self.assertFalse(q.is_light_hardware_validated(20030, "2.0.3.0"))
         self.assertFalse(q.is_light_hardware_validated(20030, "2.0.2.3"))
         self.assertFalse(q.is_light_hardware_validated(20031, "2.0.2.2"))
         self.assertFalse(q.is_light_hardware_validated(20030, None))
@@ -300,6 +308,7 @@ class QualificationRegistryTests(unittest.TestCase):
         self.assertTrue(q.KOBRA_X.preview_hardware_validated)
         self.assertFalse(q.is_preview_hardware_validated(20030, "2.0.2.2"))
         self.assertTrue(q.is_preview_hardware_validated(20030, "2.0.2.8"))
+        self.assertTrue(q.is_preview_hardware_validated(20030, "2.0.3.0"))
         self.assertFalse(q.is_preview_hardware_validated(20030, "2.0.2.3"))
         self.assertFalse(q.is_preview_hardware_validated(20031, "2.0.2.8"))
         self.assertFalse(q.is_preview_hardware_validated(20030, None))
