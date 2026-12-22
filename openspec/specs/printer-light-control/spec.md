@@ -10,8 +10,8 @@ Provide direct, bounded, sanitized inspection and reversible on/off control of t
 `light status` SHALL open at most one pinned MQTT session without mutating printer or local state. It SHALL verify fresh compatibility for the profile's tier (`qualified` or `experimental_readonly`; idle or busy), query `light / query`, select the model's chamber light channel (with single-channel read-only fallback on `experimental_readonly`), and emit sanitized `light_present`, `light_state`, `brightness`, `light_type`, `experimental: true`, and centralized `hardware_light_validated`.
 
 #### Scenario: Inspect chamber light on a qualified idle or printing printer
-- **WHEN** `light status` targets a qualified Kobra X (`Anycubic Kobra X`, firmware `2.0.2.2` or `2.0.2.8`) that is idle or actively printing and responds to `light / query` with a chamber light entry (`type: 3`, `status: 0` or `1`, integer `brightness` in `0..100`)
-- **THEN** the CLI exits 0, reports `light_present: true`, `light_state: "off"` or `"on"`, the validated integer `brightness` and `light_type`, `experimental: true`, and centralized per-firmware `hardware_light_validated` (`true` on `2.0.2.8`, `false` on `2.0.2.2`) in text or root `--json` format, and performs zero state writes
+- **WHEN** `light status` targets a qualified Kobra X (`Anycubic Kobra X`, firmware `2.0.2.2`, `2.0.2.8`, or `2.0.3.0`) that is idle or actively printing and responds to `light / query` with a chamber light entry (`type: 3`, `status: 0` or `1`, integer `brightness` in `0..100`)
+- **THEN** the CLI exits 0, reports `light_present: true`, `light_state: "off"` or `"on"`, the validated integer `brightness` and `light_type`, `experimental: true`, and centralized per-firmware `hardware_light_validated` (`true` on `2.0.2.8`, `false` on `2.0.2.2` and `2.0.3.0`) in text or root `--json` format, and performs zero state writes
 
 #### Scenario: Inspect chamber light on an experimental read-only Kobra S1 profile
 - **WHEN** `light status` targets an `experimental_readonly` Kobra S1 (`20025`) reporting a chamber light entry (`type: 1`, `status: 1`, `brightness: 100`)

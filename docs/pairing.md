@@ -68,7 +68,7 @@ package installation, use `kobra-lan` in place of `./kobra-lan`.
 
    `doctor` runs eight read-only checks (`configuration` through
    `compatibility`) and confirms Kobra X model `20030` / qualified firmware
-   (`2.0.2.2` or `2.0.2.8`)—or, for an `--experimental-model` profile,
+   (`2.0.2.2`, `2.0.2.8`, or `2.0.3.0`)—or, for an `--experimental-model` profile,
    experimental read-only compatibility—before `status` queries live printer
    state.
 
@@ -107,7 +107,7 @@ use another unused name. Existing names or destinations fail with exit 2 before
 network access. The first profile is selected only when `--default` is explicit;
 otherwise use `--printer NAME` or `printer use NAME` before network operations.
 
-Default qualification is limited to Kobra X model 20030 / firmware 2.0.2.2 and 2.0.2.8.
+Default qualification is limited to Kobra X model 20030 / firmware 2.0.2.2, 2.0.2.8, and 2.0.3.0.
 Pairing observes TLS using the provisioned client certificate, then requires
 explicit acceptance of the observed server SHA-256 fingerprint. Only `y` or
 `yes` accepts interactively; empty input, EOF or noninteractive input refuses.

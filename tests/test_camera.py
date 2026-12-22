@@ -281,26 +281,31 @@ class CameraURLValidationAndStatusTests(unittest.TestCase):
                 self.assertNotIn(SECRET_TOKEN, str(caught.exception))
 
     def test_camera_status_reports_present_announced_redacted_over_one_mqtt_session(self):
-        FakeCameraMQTT.info_reports = [make_info()]
-        with patch("kobra_lan.camera.MQTT", FakeCameraMQTT), \
-                patch("kobra_lan.camera._DeadlineHTTPConnection") as http_conn:
-            result = camera.camera_status(make_config())
-        http_conn.assert_not_called()
-        self.assertEqual(FakeCameraMQTT.sessions, 1)
-        self.assertEqual(
-            FakeCameraMQTT.calls,
-            [("query", "info", "query", True), ("query", "peripherie", "query", True)],
-        )
-        self.assertTrue(result["camera_present"])
-        self.assertTrue(result["timelapse_supported"])
-        self.assertTrue(result["stream_url_announced"])
-        self.assertEqual(result["stream_protocol"], "http-flv")
-        self.assertEqual(result["stream_port"], 18088)
-        self.assertEqual(result["printer_state"], "free")
-        self.assertTrue(result["experimental"])
-        self.assertTrue(result["hardware_camera_validated"])
-        self.assertNotIn(SECRET_TOKEN, str(result))
-        self.assertNotIn("rtspUrl", str(result))
+        for firmware in ("2.0.2.2", "2.0.2.8", "2.0.3.0"):
+            with self.subTest(firmware=firmware):
+                FakeCameraMQTT.calls = []
+                FakeCameraMQTT.sessions = 0
+                FakeCameraMQTT.info_reports = [make_info(version=firmware)]
+                with patch("kobra_lan.camera.MQTT", FakeCameraMQTT), \
+                        patch("kobra_lan.camera._DeadlineHTTPConnection") as http_conn:
+                    result = camera.camera_status(make_config())
+                http_conn.assert_not_called()
+                self.assertEqual(FakeCameraMQTT.sessions, 1)
+                self.assertEqual(
+                    FakeCameraMQTT.calls,
+                    [("query", "info", "query", True), ("query", "peripherie", "query", True)],
+                )
+                self.assertEqual(result["firmware"], firmware)
+                self.assertTrue(result["camera_present"])
+                self.assertTrue(result["timelapse_supported"])
+                self.assertTrue(result["stream_url_announced"])
+                self.assertEqual(result["stream_protocol"], "http-flv")
+                self.assertEqual(result["stream_port"], 18088)
+                self.assertEqual(result["printer_state"], "free")
+                self.assertTrue(result["experimental"])
+                self.assertTrue(result["hardware_camera_validated"])
+                self.assertNotIn(SECRET_TOKEN, str(result))
+                self.assertNotIn("rtspUrl", str(result))
 
     def test_camera_status_handles_absent_camera_and_hostile_or_missing_url(self):
         cases = (

@@ -138,21 +138,23 @@ class StoredFilePreviewTests(unittest.TestCase):
         self.assertEqual(list(self.root.glob(".kobra-lan-preview-*")), [])
 
     def test_thumbnail_kind_extracts_thumbnail_strictly_and_tracks_firmware_validation(self):
-        FakePreviewMQTT.info_data = make_info(version="2.0.2.2", state="free")
-        out = self.root / "thumb.png"
-        with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
-            result = previews.file_preview(
-                make_config(),
-                filename="benchy.gcode",
-                kind="thumbnail",
-                output_path=out,
-            )
-        self.assertEqual(out.read_bytes(), self.png_thumb)
-        self.assertEqual(result["kind"], "thumbnail")
-        self.assertEqual(result["image_field"], "thumbnail")
-        self.assertEqual((result["width"], result["height"]), (8, 8))
-        self.assertEqual(result["firmware"], "2.0.2.2")
-        self.assertFalse(result["hardware_preview_validated"])
+        for firmware, expected_validated in (("2.0.2.2", False), ("2.0.3.0", True)):
+            with self.subTest(firmware=firmware):
+                FakePreviewMQTT.info_data = make_info(version=firmware, state="free")
+                out = self.root / f"thumb-{firmware}.png"
+                with patch("kobra_lan.previews.MQTT", FakePreviewMQTT):
+                    result = previews.file_preview(
+                        make_config(),
+                        filename="benchy.gcode",
+                        kind="thumbnail",
+                        output_path=out,
+                    )
+                self.assertEqual(out.read_bytes(), self.png_thumb)
+                self.assertEqual(result["kind"], "thumbnail")
+                self.assertEqual(result["image_field"], "thumbnail")
+                self.assertEqual((result["width"], result["height"]), (8, 8))
+                self.assertEqual(result["firmware"], firmware)
+                self.assertIs(result["hardware_preview_validated"], expected_validated)
 
     def test_preview_falls_back_to_thumbnail_when_png_image_empty_but_thumbnail_kind_does_not(self):
         FakePreviewMQTT.details_by_name["fallback.gcode"] = {

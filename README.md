@@ -146,10 +146,10 @@ keep `--execute`); they still enforce fresh Kobra X qualification, shared
 single-shot MQTT `light / control` publish without retries, and bounded
 post-ACK `light / query` confirmation (`experimental: true`,
 `hardware_light_validated: true` on Kobra X model `20030` / firmware `2.0.2.8`,
-`false` on `2.0.2.2`).
+`false` on `2.0.2.2` and `2.0.3.0`).
 See [chamber light control](docs/usage.md#inspect-and-control-the-chamber-light)
 and [compatibility matrix](docs/compatibility.md) for per-firmware qualification
-evidence across `2.0.2.2` and `2.0.2.8`.
+evidence across `2.0.2.2`, `2.0.2.8`, and `2.0.3.0`.
 
 `camera status` performs strictly read-only inspection over pinned MQTT (`info`
 and `peripherie`) without opening port `18088` or exposing stream URLs or
@@ -163,7 +163,7 @@ stream read first and fall back to one MQTT `video/startCapture` + best-effort
 `video/stopCapture` cleanup pair only when needed (pass `--no-start-capture` to
 disable fallback). Camera results carry `experimental: true` and
 `hardware_camera_validated: true` on qualified Kobra X model 20030 / firmware
-2.0.2.2. See [camera inspection and capture](docs/usage.md#inspect-and-capture-camera-video).
+2.0.2.2, 2.0.2.8, and 2.0.3.0. See [camera inspection and capture](docs/usage.md#inspect-and-capture-camera-video).
 
 `files preview [name] --output PATH [--kind preview|thumbnail] [--active] [--overwrite]`
 extracts embedded PNG preview (`png_image`, falling back to `thumbnail`) or
@@ -171,7 +171,7 @@ strict `thumbnail` images for a named stored file or the currently `--active`
 job over one pinned read-only MQTT session with zero external image binaries,
 pure-Python PNG validation, atomic no-symlink `.png` output, and centralized
 `hardware_preview_validated` (`true` on Kobra X model `20030` / firmware
-`2.0.2.8`, `false` on `2.0.2.2`). `files info` also reports non-binary
+`2.0.2.8` and `2.0.3.0`, `false` on `2.0.2.2`). `files info` also reports non-binary
 `previews` presence booleans (`preview_present`, `thumbnail_present`) without
 emitting raw base64 payloads. See
 [stored file previews](docs/usage.md#extract-stored-or-active-file-previews).
@@ -198,13 +198,13 @@ never replay uncertain commands automatically. See
 [lifecycle controls](docs/usage.md#pause-resume-and-cancel-an-active-print).
 
 `print watch` uses read-only telemetry on Kobra X model 20030 / firmware
-2.0.2.2 or 2.0.2.8. It defaults to 86400 seconds, passively captures validated
+2.0.2.2, 2.0.2.8, or 2.0.3.0. It defaults to 86400 seconds, passively captures validated
 push-only `storage` (`total_mb`, `used_mb`) and `network` (`wifi_signal_dbm`)
 diagnostics from non-retained `print`/`buried` MQTT events into its final
 `telemetry` summary and saved observation (`diagnostics`), saves a sanitized
 local observation under `--state-dir` once an active job is observed, and
 returns `unknown` when telemetry cannot establish a job's outcome. On idle
-firmware `2.0.2.2`/`2.0.2.8`, `status` exposes additive `storage` and `network`
+firmware `2.0.2.2`/`2.0.2.8`/`2.0.3.0`, `status` exposes additive `storage` and `network`
 blocks degraded cleanly to `null` (staying strictly stateless without reading
 `--state-dir`). `jobs list` and `jobs info` inspect local
 CLI start receipts/markers and saved watch observations (including persisted

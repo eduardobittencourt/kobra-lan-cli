@@ -10,7 +10,7 @@ Maintain one authoritative hardware qualification definition and a published com
 The CLI SHALL derive qualified printer identity, firmware, slicer markers, onboard box topology, and known LAN-family metadata (`20024`–`20029`, model names, slicer markers, chamber light types) from one authoritative qualification registry across all commands. Unqualified targets without explicit experimental opt-in SHALL remain rejected with existing exit codes and safe errors (while `printer discover` marks them `qualified_model: false`).
 
 #### Scenario: Qualified target passes every operation consistently
-- **WHEN** synthetic discovery, provisioning, pairing, diagnostics, slots, light status/on/off, camera status/snapshot/pipe, file preview extraction, upload, print plan, print start, print control, and file deletion run against Kobra X model `20030` reporting `"Anycubic Kobra X"` and qualified firmware (`"2.0.2.2"` or `"2.0.2.8"`) with the onboard four-slot box (`id: -1`, indices `0..3`)
+- **WHEN** synthetic discovery, provisioning, pairing, diagnostics, slots, light status/on/off, camera status/snapshot/pipe, file preview extraction, upload, print plan, print start, print control, and file deletion run against Kobra X model `20030` reporting `"Anycubic Kobra X"` and qualified firmware (`"2.0.2.2"`, `"2.0.2.8"`, or `"2.0.3.0"`) with the onboard four-slot box (`id: -1`, indices `0..3`)
 - **THEN** every operation accepts or qualifies the target using the same centralized qualification rules without weakening existing safety or trust checks
 
 #### Scenario: Unqualified model, firmware, or topology fails consistently
@@ -33,16 +33,16 @@ The CLI SHALL compute `hardware_discovery_validated`, `hardware_start_validated`
 - **THEN** lifecycle controls report `hardware_control_validated: true` and stored-file deletion reports `hardware_delete_validated: true` from the centralized qualification profile on `20030` / `2.0.2.2`, and both report `false` for unqualified models or firmwares
 
 #### Scenario: Camera hardware validation reflects recorded evidence
-- **WHEN** `camera status` or `camera snapshot` builds results on the qualified Kobra X model `20030` / firmware `2.0.2.2` or `2.0.2.8` target
+- **WHEN** `camera status` or `camera snapshot` builds results on the qualified Kobra X model `20030` / firmware `2.0.2.2`, `2.0.2.8`, or `2.0.3.0` target
 - **THEN** camera operations report `hardware_camera_validated: true` from the centralized qualification profile (and `false` for unqualified models or firmwares)
 
 #### Scenario: Light and per-firmware hardware validation reflect recorded evidence only
-- **WHEN** `light status`, `light on`, or `light off` (or other hardware-validated operations) builds results on Kobra X model `20030` across qualified firmwares `2.0.2.2` and `2.0.2.8`
-- **THEN** `is_light_hardware_validated(20030, "2.0.2.8")` returns `True` (backed by 2026-11-28 live transitions and optical confirmation) while `is_light_hardware_validated(20030, "2.0.2.2")` returns `False`, and `2.0.2.8` never inherits `start`, `control`, `delete`, or `discovery` hardware-validation flags recorded only on `2.0.2.2`
+- **WHEN** `light status`, `light on`, or `light off` (or other hardware-validated operations) builds results on Kobra X model `20030` across qualified firmwares `2.0.2.2`, `2.0.2.8`, and `2.0.3.0`
+- **THEN** `is_light_hardware_validated(20030, "2.0.2.8")` returns `True` (backed by 2026-11-28 live transitions and optical confirmation) while `is_light_hardware_validated(20030, "2.0.2.2")` and `is_light_hardware_validated(20030, "2.0.3.0")` return `False`, and neither `2.0.2.8` nor `2.0.3.0` inherits `start`, `control`, `delete`, or `discovery` hardware-validation flags recorded only on `2.0.2.2`
 
 #### Scenario: Preview hardware validation reflects recorded per-firmware evidence only
-- **WHEN** `files preview` evaluates `is_preview_hardware_validated` on Kobra X model `20030` across qualified firmwares `2.0.2.2` and `2.0.2.8`
-- **THEN** `is_preview_hardware_validated(20030, "2.0.2.8")` returns `True` (backed by 2026-12-04 live verification of populated 512x512 `png_image` and 260x260 `thumbnail` payloads from `file / fileDetails`), while `is_preview_hardware_validated(20030, "2.0.2.2")` returns `False` and unqualified models or firmwares return `False`
+- **WHEN** `files preview` evaluates `is_preview_hardware_validated` on Kobra X model `20030` across qualified firmwares `2.0.2.2`, `2.0.2.8`, and `2.0.3.0`
+- **THEN** `is_preview_hardware_validated(20030, "2.0.2.8")` (2026-12-04 live probe) and `is_preview_hardware_validated(20030, "2.0.3.0")` (2026-12-22 live verification of populated 512x512 `png_image` and 260x260 `thumbnail` payloads from `file / fileDetails`) return `True`, while `is_preview_hardware_validated(20030, "2.0.2.2")` returns `False` and unqualified models or firmwares return `False`
 
 ### Requirement: Published and packaged compatibility matrix
 The project SHALL maintain `docs/compatibility.md` separating implemented, offline-validated, and hardware-observed evidence across models, firmwares, slicers, topologies, slots, materials, preparation flags, operations, and host platforms, checked in packaging. Documentation and `.github/ISSUE_TEMPLATE/compatibility.yml` SHALL list the sanitized read-only `--json` commands (`doctor`, `status`, `slots list`, `files info`) for community hardware reports without network telemetry.
