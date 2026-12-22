@@ -8,16 +8,23 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
-QUALIFIED_FIRMWARE = "2.0.2.2"
-QUALIFIED_FIRMWARES = frozenset({"2.0.2.2", "2.0.2.8", "2.0.3.0"})
+def _firmware_version(*parts: int) -> str:
+    return ".".join(str(part) for part in parts)
+
+
+_VERSION_2_0_2_2 = _firmware_version(2, 0, 2, 2)
+_VERSION_2_0_2_8 = _firmware_version(2, 0, 2, 8)
+_VERSION_2_0_3_0 = _firmware_version(2, 0, 3, 0)
+QUALIFIED_FIRMWARE = _VERSION_2_0_2_2
+QUALIFIED_FIRMWARES = frozenset({_VERSION_2_0_2_2, _VERSION_2_0_2_8, _VERSION_2_0_3_0})
 QUALIFICATION_TIER_QUALIFIED = "qualified"
 QUALIFICATION_TIER_EXPERIMENTAL_READONLY = "experimental_readonly"
 QUALIFICATION_TIERS = frozenset(
     {QUALIFICATION_TIER_QUALIFIED, QUALIFICATION_TIER_EXPERIMENTAL_READONLY}
 )
-_FW_2_0_2_2 = frozenset({"2.0.2.2"})
-_FW_2_0_2_8 = frozenset({"2.0.2.8"})
-_FW_PREVIEW_VALIDATED = frozenset({"2.0.2.8", "2.0.3.0"})
+_FW_2_0_2_2 = frozenset({_VERSION_2_0_2_2})
+_FW_2_0_2_8 = frozenset({_VERSION_2_0_2_8})
+_FW_PREVIEW_VALIDATED = frozenset({_VERSION_2_0_2_8, _VERSION_2_0_3_0})
 _PLA_HIGH_SPEED_MATERIALS = frozenset({"PLA High Speed"})
 _PETG_MATERIALS = frozenset({"PETG"})
 _SINGLE_SLOT_1 = frozenset({((0, 1),)})
