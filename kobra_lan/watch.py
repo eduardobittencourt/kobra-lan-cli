@@ -10,7 +10,7 @@ import uuid
 
 from .cli_output import safe_text
 from .config import ProtocolError
-from .mqtt import MQTT, MQTTClosed, MQTTFailure, MQTTIOFailure, TASKID_RE
+from .mqtt import DEFAULT_CLOCK_SKEW_MS, MQTT, MQTTClosed, MQTTFailure, MQTTIOFailure, TASKID_RE
 from .printer import (
     payload_data,
     sanitize_fans,
@@ -30,7 +30,7 @@ from .upload import atomic_json_at
 DEFAULT_TIMEOUT = 86400
 MAX_TIMEOUT = 259200
 POLL_INTERVAL = 5
-WATCH_BACKWARD_SKEW_MS = 5000
+WATCH_BACKWARD_SKEW_MS = DEFAULT_CLOCK_SKEW_MS
 PREPARATION_STATES = frozenset({
     "auto_leveling",
     "extfilbox_filament_feeding",

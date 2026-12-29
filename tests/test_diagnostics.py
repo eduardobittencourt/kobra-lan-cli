@@ -23,6 +23,8 @@ INFO = {'model':'Anycubic Kobra X','version':'2.0.2.2','state':'printing','devic
 
 
 class HealthyMQTT:
+    clock_offset_ms = -410
+    query_rtt_ms = 22
     calls = []
     def __init__(self, cfg, timeout=12, deadline=None, observer=None):
         self.observer = observer
@@ -39,6 +41,7 @@ class HealthyMQTT:
 
 class DoctorTests(unittest.TestCase):
     def setUp(self):
+        self.http = self.enterContext(patch.object(d,"check_http_service"))
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.registry = Registry(Path(self.tmp.name)/'private')
         with self.registry.lock():
@@ -68,12 +71,32 @@ class DoctorTests(unittest.TestCase):
             self.assertNotIn(secret,json.dumps(report))
         self.assertEqual(before,{str(p):(p.read_bytes(),p.stat().st_mode) for p in self.registry.root.rglob('*') if p.is_file()})
 
+    def test_http_timeout_or_bad_identity_is_independent_of_mqtt(self):
+        for error, reason, expected in (
+            (TimeoutError("secret"), "http_timeout", 3),
+            (OSError("secret"), "http_unavailable", 3),
+            (d.ProtocolError("secret"), "http_invalid_response", 2),
+        ):
+            with self.subTest(reason=reason):
+                self.http.reset_mock()
+                self.http.side_effect = error
+                report, code = self.run_doctor()
+                self.assertEqual(code, expected)
+                self.http.assert_called_once()
+                self.assertLessEqual(self.http.call_args.kwargs["timeout"], 5)
+                checks = {c['stage']: c for c in report['result']['checks']}
+                self.assertEqual(checks['http_tcp']['status'], 'passed')
+                self.assertEqual(checks['http_info']['code'], reason)
+                self.assertEqual(checks['compatibility']['status'], 'passed')
+                self.assertEqual(report['result']['clock'], {'estimated_offset_ms': -410, 'query_rtt_ms': 22})
+                self.assertNotIn("secret", json.dumps(report))
+
     def test_configuration_and_dependency_failures_have_no_network(self):
         self.registry.path('bancada').unlink()
         with patch.object(d.socket,'create_connection') as network, patch.object(d,'dependencies',side_effect=ImportError('secret\x1b')):
             report,code = d.diagnose(self.registry)
         network.assert_not_called(); self.assertEqual(code,3)
-        self.assertEqual([c['status'] for c in report['result']['checks']],['failed','failed']+['skipped']*6)
+        self.assertEqual([c['status'] for c in report['result']['checks']],['failed','failed']+['skipped']*7)
         self.assertNotIn('secret',json.dumps(report))
         fixture(self.registry.path('bancada'))
         set_permissive(self.registry.path('bancada'), is_dir=False)
@@ -102,7 +125,7 @@ class DoctorTests(unittest.TestCase):
         with patch.object(d,'MQTT') as mqtt, patch.object(d.socket,'create_connection',side_effect=tcp):
             report,code = d.diagnose(self.registry)
         mqtt.assert_not_called(); self.assertEqual(code,3)
-        self.assertEqual([c['status'] for c in report['result']['checks'][3:]],['failed']+['skipped']*4)
+        self.assertEqual([c['status'] for c in report['result']['checks'][4:]],['failed']+['skipped']*4)
 
     def test_typed_failure_stages_and_compatibility(self):
         for stage,category,exit_code in (('tls_pin','pin_mismatch',2),('mqtt_auth','authentication_rejected',2),

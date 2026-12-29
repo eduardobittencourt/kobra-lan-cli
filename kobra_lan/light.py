@@ -154,7 +154,7 @@ def set_light(config, target_state, state_dir):
         device_fd = resources.enter_context(device_lock(device_dir))
         ensure_directory_bound(device_dir, device_fd, f"light {target_state}")
         try:
-            client = resources.enter_context(MQTT(config))
+            client = resources.enter_context(MQTT(config, guarded=True))
             info, before = _query_qualified_light_state(client, config)
         except MQTTClosed as error:
             raise ConnectionError("MQTT connection closed") from error

@@ -87,7 +87,7 @@ class DeleteFileTests(unittest.TestCase):
             try:
                 return delete_file(self.config, self.filename, self.state_dir)
             finally:
-                mqtt.assert_called_once_with(self.config)
+                mqtt.assert_called_once_with(self.config, guarded=True)
 
     def test_delete_lock_refuses_before_printer_access(self):
         with patch("kobra_lan.delete_file.MQTT") as mqtt:

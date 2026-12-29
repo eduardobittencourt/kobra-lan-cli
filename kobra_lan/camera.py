@@ -2,13 +2,11 @@
 import errno
 import hashlib
 import http.client
-import io
 import os
 from pathlib import Path
 import re
 import select
 import shutil
-import socket
 import stat
 import struct
 import subprocess
@@ -21,7 +19,7 @@ import zlib
 from . import fs
 from .config import ProtocolError
 from .mqtt import MQTT, MQTTClosed
-from .printer import payload_data
+from .printer import DeadlineHTTPConnection as _DeadlineHTTPConnection, payload_data
 from .qualification import (
     QUALIFICATION_TIER_EXPERIMENTAL_READONLY,
     QUALIFICATION_TIER_QUALIFIED,
@@ -97,96 +95,6 @@ class _PartialBrokenPipe(BrokenPipeError):
     def __init__(self, bytes_written):
         super().__init__("Broken pipe")
         self.bytes_written = bytes_written
-
-
-class _DeadlineSocket:
-    """Socket wrapper enforcing an absolute monotonic deadline across multi-read HTTP calls."""
-
-    def __init__(self, raw_sock, deadline):
-        self._sock = raw_sock
-        self._deadline = deadline
-        self._nonblocking = False
-        self._io_refs = 0
-        self._closed = False
-
-    def _apply_deadline(self):
-        if self._nonblocking or self._deadline is None:
-            return
-        remaining = self._deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("HTTP deadline exceeded")
-        self._sock.settimeout(remaining)
-
-    def recv(self, bufsize, flags=0):
-        self._apply_deadline()
-        return self._sock.recv(bufsize, flags)
-
-    def recv_into(self, buffer, nbytes=0, flags=0):
-        self._apply_deadline()
-        return self._sock.recv_into(buffer, nbytes, flags)
-
-    def sendall(self, data, flags=0):
-        self._apply_deadline()
-        return self._sock.sendall(data, flags)
-
-    def send(self, data, flags=0):
-        self._apply_deadline()
-        return self._sock.send(data, flags)
-
-    def makefile(self, mode="r", buffering=None):
-        raw = socket.SocketIO(self, mode)
-        self._io_refs += 1
-        if buffering is None or buffering < 0:
-            buffering = io.DEFAULT_BUFFER_SIZE
-        if buffering == 0:
-            return raw
-        return io.BufferedReader(raw, buffering)
-
-    def _decref_socketios(self):
-        if self._io_refs > 0:
-            self._io_refs -= 1
-        if self._closed and self._io_refs <= 0:
-            self._sock.close()
-
-    def fileno(self):
-        return self._sock.fileno()
-
-    def gettimeout(self):
-        return self._sock.gettimeout()
-
-    def settimeout(self, value):
-        self._nonblocking = value is not None and value <= 0
-        self._sock.settimeout(value)
-
-    def setblocking(self, flag):
-        self._nonblocking = not flag
-        self._sock.setblocking(flag)
-
-    def close(self):
-        self._closed = True
-        if self._io_refs <= 0:
-            self._sock.close()
-
-    def __getattr__(self, name):
-        return getattr(self._sock, name)
-
-
-class _DeadlineHTTPConnection(http.client.HTTPConnection):
-    """HTTPConnection enforcing an absolute deadline across connect, headers, and body reads."""
-
-    def __init__(self, host, port, *, timeout, deadline=None):
-        super().__init__(host, port, timeout=timeout)
-        self._deadline = deadline
-
-    def connect(self):
-        if self._deadline is not None:
-            remaining = self._deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("HTTP connect deadline exceeded")
-            self.timeout = min(self.timeout, remaining)
-        super().connect()
-        if self._deadline is not None and self.sock is not None:
-            self.sock = _DeadlineSocket(self.sock, self._deadline)
 
 
 def validate_stream_url(host, url, *, port=None):
@@ -392,7 +300,7 @@ def _acquire_camera_stream(config, *, allow_start_capture=True, deadline=None):
     effective_allow_start_capture = allow_start_capture and not experimental_readonly
     start_capture_used = False
     try:
-        with MQTT(config, deadline=deadline) as client:
+        with MQTT(config, deadline=deadline, guarded=effective_allow_start_capture) as client:
             info, camera_present = _query_qualified_camera_state(client, config)
             if not camera_present:
                 raise ProtocolError("Printer reports no camera attached")

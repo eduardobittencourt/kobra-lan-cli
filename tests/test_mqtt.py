@@ -431,6 +431,59 @@ class MQTTQueryFreshnessTests(unittest.TestCase):
             retained=retained,
         )
 
+    def test_guarded_session_calibrates_then_rejects_stale_idle_and_duplicate_reports(self):
+        client = MQTT(config(), guarded=True)
+        client.sock = Mock()
+        anchor = 1700000000000
+        now = [anchor]
+
+        def packets():
+            for i in range(3):
+                wire = client.sock.sendall.call_args.args[0]
+                req = json.loads(wire[wire.index(b"{"):])
+                self.assertEqual((req["type"], req["action"]), ("info", "query"))
+                yield self.publish("root/response", {"msgid": req["msgid"], "code": 0})
+                if i == 0:
+                    yield self.info_report(timestamp=anchor - 400, state="free")
+                    continue
+                if i == 1:
+                    # Newer than the sample, but one second behind this request.
+                    yield self.info_report(timestamp=now[0] - 1000, state="free")
+                    yield self.info_report(timestamp=now[0] - 400, state="free", retained=True)
+                    yield self.info_report(timestamp=now[0] - 400, state="busy")
+                    continue
+                yield self.info_report(timestamp=now[0] - 400, state="free")
+                yield self.info_report(timestamp=now[0] - 399, state="busy")
+
+        received = packets()
+        def receive(_):
+            return next(received)
+
+        def advance_time():
+            if client.sock.sendall.call_count == 1 and client._clock_bounds is not None:
+                now[0] = anchor + 2000
+            return now[0] / 1000
+        with patch('kobra_lan.mqtt.time.time', side_effect=advance_time), \
+                patch.object(client, "receive", side_effect=receive):
+            for _ in range(2):
+                self.assertEqual(client.query("info", require_fresh=False)["data"]["state"], "busy")
+        self.assertEqual(client.sock.sendall.call_count, 3)
+        self.assertAlmostEqual(client.clock_offset_ms, -399, delta=10)
+
+    def test_guarded_clock_sample_too_slow_fails_before_state_query(self):
+        client = MQTT(config(), guarded=True)
+        client.sock = Mock()
+        clock = [100.]
+        def receive(_):
+            req = sent_publish_payload(client.sock)
+            clock[0] += 0.6
+            return self.info_report(timestamp=req["timestamp"], state="free", msgid=req["msgid"])
+        with patch("kobra_lan.mqtt.time.monotonic", side_effect=lambda: clock[0]), \
+                patch.object(client, "receive", side_effect=receive):
+            with self.assertRaisesRegex(ProtocolError, "clock sample"):
+                client.query("info")
+        client.sock.sendall.assert_called_once()
+
     def test_query_rejects_invalid_skew_and_min_timestamp_before_publish(self):
         for kwargs in (
             {"max_backward_skew_ms": -1},
@@ -442,6 +495,18 @@ class MQTTQueryFreshnessTests(unittest.TestCase):
             with self.subTest(kwargs=kwargs), self.assertRaises(ProtocolError):
                 self.client.query("info", require_fresh=True, **kwargs)
         self.client.sock.sendall.assert_not_called()
+
+    def test_query_rejects_invalid_correlated_ack_without_republishing(self):
+        def receive(_):
+            request = sent_publish_payload(self.client.sock)
+            return self.publish("root/response", {"msgid": request["msgid"], "code": code})
+
+        for code in (1, False, 0.0, "0", None):
+            with self.subTest(code=code), patch.object(self.client, "receive", side_effect=receive):
+                self.client.sock.reset_mock()
+                with self.assertRaisesRegex(ProtocolError, "MQTT query rejected"):
+                    self.client.query("info")
+                self.client.sock.sendall.assert_called_once()
 
     def test_query_bounded_backward_skew_post_ack_and_min_timestamp(self):
         def receive():
@@ -476,30 +541,31 @@ class MQTTQueryFreshnessTests(unittest.TestCase):
         self.assertEqual(result["timestamp"], sent_anchor - 1200)
         self.client.sock.sendall.assert_called_once()
 
-    def test_query_accepts_exact_backward_skew_boundary_and_default_rejects_negative_skew(self):
+    def test_query_accepts_exact_backward_skew_boundary_and_zero_skew_rejects_negative(self):
         anchor_ms = 1700000010000
-        # Default max_backward_skew_ms=0 rejects -1 ms, accepts 0 ms.
-        def receive_default():
+        # Explicit max_backward_skew_ms=0 rejects -1 ms, accepts 0 ms.
+        def receive_zero():
             yield self.ack()
             yield self.info_report(timestamp=anchor_ms - 1, state="rejected_neg")
             yield self.info_report(timestamp=anchor_ms, state="accepted_zero")
 
-        packets = receive_default()
+        packets = receive_zero()
         with patch("kobra_lan.mqtt.time.time", return_value=anchor_ms / 1000.0), \
                 patch.object(self.client, "receive", side_effect=lambda _: next(packets)):
-            res = self.client.query("info", require_fresh=True)
+            res = self.client.query("info", require_fresh=True, max_backward_skew_ms=0)
         self.assertEqual(res["data"]["state"], "accepted_zero")
 
-        # Explicit max_backward_skew_ms=5000 accepts exact -5000 ms boundary.
+        # Default max_backward_skew_ms=5000 rejects -5001 ms and accepts exact -5000 ms boundary.
         self.client.sock.reset_mock()
         def receive_boundary():
             yield self.ack()
+            yield self.info_report(timestamp=anchor_ms - 5001, state="rejected_too_old")
             yield self.info_report(timestamp=anchor_ms - 5000, state="accepted_boundary")
 
         packets = receive_boundary()
         with patch("kobra_lan.mqtt.time.time", return_value=anchor_ms / 1000.0), \
                 patch.object(self.client, "receive", side_effect=lambda _: next(packets)):
-            res = self.client.query("info", require_fresh=True, max_backward_skew_ms=5000)
+            res = self.client.query("info", require_fresh=True)
         self.assertEqual(res["data"]["state"], "accepted_boundary")
 
     def test_query_on_message_observes_non_retained_pushes_without_breaking_freshness_or_retained_rejection(self):

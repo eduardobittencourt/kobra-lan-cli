@@ -116,7 +116,7 @@ def delete_file(config, filename, state_dir):
         with device_lock(device_dir) as device_fd:
             ensure_directory_bound(device_dir, device_fd, "delete")
             local_state = summarize_local_state(device_fd, state_dir, device_prefix, filename)
-            with MQTT(config) as client:
+            with MQTT(config, guarded=True) as client:
                 info = _qualified_info(config, client)
                 project = info.get("project")
                 if isinstance(project, dict) and project_filename(project) == filename:

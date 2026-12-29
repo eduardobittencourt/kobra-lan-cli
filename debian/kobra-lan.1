@@ -104,8 +104,12 @@ hashes, layer/slicer metadata, and filament/color metadata (paint_info entries,
 T<n> tool indices, optional weights, and multicolor). Only recorded
 single-filament and 4-color contiguous 1:1 PLA High Speed combinations are
 hardware-validated; see compatibility.md.
-.B files upload FILE [--name NAME] --sha256 HASH --execute
-uploads inspected bytes once; never starts a print and has no implicit dry run.
+.B files upload FILE [--name NAME] --sha256 HASH --execute [--quiet]
+uploads inspected bytes once and never starts a print. A five-second GET /info
+check precedes reservation. Progress on stderr counts local writes and can be
+suppressed with --quiet. Verification uses a new pinned MQTT session.
+After uncertainty, inspect doctor and files list. Preserve the attempt and
+do not resend. Interrupting an upload exits 130.
 .B files delete NAME --execute
 deletes one root-level file on Kobra X model 20030 / firmware 2.0.2.2 after
 checking for an idle printer with no active project. Use files list to select
@@ -229,16 +233,17 @@ the default sets default to null and requires explicit selection. Receipts list
 deleted and preserved files. Shared, external and ambiguous files are retained.
 .SH CONNECTION DIAGNOSIS
 .B doctor
-uses ordinary target selection and reports configuration, dependencies, HTTP TCP,
+uses ordinary target selection and reports configuration, dependencies, HTTP TCP, GET /info,
 MQTT TCP, pinned TLS, MQTT authentication, fresh status and compatibility in order.
 Compatibility requires the qualified model name, firmware and valid state.
 Optional MQTT device/model IDs must match when supplied; their absence is noted
 without failing. Missing required evidence and conflicting values have distinct
 diagnostic reason codes. TLS pin verification and authentication remain mandatory.
 Each network stage has at most 12 seconds, sharing a 60-second network deadline.
-No retries, provisioning, repairs, HTTP requests or printer controls occur.
+The status result includes estimated printer clock offset and query round trip
+in milliseconds. No retries, provisioning, repairs, POST or printer controls occur.
 HTTP TCP failure does not block MQTT. TCP success is not protocol qualification.
-A printing target can pass. Only matching model 20030 / firmware 2.0.2.2 is qualified.
+A printing target can pass. See the compatibility matrix for qualified firmware.
 The root --json envelope contains schema_version: 1 and ok.
 Failures include error.code and error.message; doctor retains partial result.
 The inner version 1 diagnostic result contains target, ordered checks and healthy, including

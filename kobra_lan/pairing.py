@@ -61,7 +61,7 @@ def observe_fingerprint(config):
 def verify_status(config):
     """Require pinned MQTT authentication and a fresh compatible read-only report."""
     try:
-        with MQTT(config) as client:
+        with MQTT(config, guarded=True) as client:
             info = payload_data(client.query("info"))
     except ProtocolError:
         raise ProtocolError("Authentication/status: pinned connection or fresh info query failed") from None

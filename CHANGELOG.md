@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add a ninth doctor stage, `http_info`, and a per-session MQTT clock estimate.
+  Reads tolerate bounded clock skew. Guarded sessions sample the clock separately
+  and reject stale or repeated reports before acting.
+- Probe HTTP before reserving uploads, stream one fixed-length POST with
+  bounded waits and optional `--quiet`, and verify over a new pinned session.
+  Uncertain attempts retain phase and byte counts without replay.
+
 ## 0.8.0
 
 - Experimental release for testing and feedback; the CLI and JSON automation

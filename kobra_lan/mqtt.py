@@ -17,6 +17,9 @@ import uuid
 from .config import ProtocolError, validate_filename
 
 MAX_PACKET = 4 * 1024 * 1024
+DEFAULT_CLOCK_SKEW_MS = 5000
+MAX_CLOCK_SAMPLE_RTT_MS = 500
+CLOCK_MARGIN_MS = 100
 BASE = "anycubic/anycubicCloud/v1"
 RESPONSE_SUFFIX = "/response"
 CONTROL_ACTIONS = frozenset({"pause", "resume", "stop"})
@@ -77,12 +80,17 @@ def mqtt_failure_exit_code(error):
 
 
 class MQTT:
-    def __init__(self, config, timeout=12, deadline=None, observer=None):
+    def __init__(self, config, timeout=12, deadline=None, observer=None, *, guarded=False):
         self.config = config
         self.timeout = timeout
         self.sock = None
         self.deadline = deadline
         self.observer = observer
+        self.guarded = guarded
+        self.clock_offset_ms = None
+        self.query_rtt_ms = None
+        self._clock_bounds = None
+        self._last_stamps = {}
         self.stage = 'status'
         self.stage_deadline = None
         self._rx_buffer = bytearray()
@@ -111,6 +119,8 @@ class MQTT:
             self.observer(stage)
 
     def __enter__(self):
+        self._clock_bounds = None
+        self._last_stamps.clear()
         cfg = self.config
         raw = None
         self.begin_stage('tls_pin')
@@ -239,9 +249,32 @@ class MQTT:
             return None
         return (topic, result, retained) if isinstance(result, dict) else None
 
-    def _receive_query_message(self, deadline, require_fresh):
-        header, body = self.receive(deadline)
-        return self._decode_query_publish(header, body, deadline, require_fresh)
+    def _query_reports(self, kind, msgid, require_fresh, on_message):
+        """Yield matching reports together with the ACK state at arrival."""
+        deadline = self.stage_deadline
+        acknowledged = False
+        while True:
+            header, body = self.receive(deadline)
+            message = self._decode_query_publish(header, body, deadline, require_fresh)
+            if message is None:
+                continue
+            topic, result, retained = message
+            if on_message is not None and not retained:
+                on_message(topic, result)
+            # FW 2.0.2.2 sends a correlated ACK before a report with its own msgid.
+            if topic.endswith(RESPONSE_SUFFIX) and result.get("msgid") == msgid:
+                self._validate_query_ack(result)
+                acknowledged = True
+                continue
+            if (topic.endswith(f"/{kind}/report") and result.get("type") == kind
+                    and isinstance(result.get("data"), dict)):
+                yield result, acknowledged
+
+    @staticmethod
+    def _validate_query_ack(result):
+        code = result.get("code")
+        if type(code) is not int or code != 0:
+            raise ProtocolError("MQTT query rejected")
 
     @staticmethod
     def _is_fresh_report(result, msgid, sent_timestamp, require_fresh,
@@ -255,7 +288,7 @@ class MQTT:
         if type(stamp) not in (int, float):
             return False
         lower = sent_timestamp - max_backward_skew_ms
-        upper = int(time.time() * 1000) + 5000
+        upper = int(time.time() * 1000) + DEFAULT_CLOCK_SKEW_MS
         return lower <= stamp <= upper and (min_timestamp is None or stamp > min_timestamp)
 
     def _wait_readable(self, end):
@@ -306,42 +339,63 @@ class MQTT:
             if message is not None and not message[2]:
                 on_message(message[0], message[1])
 
-    def query(self, kind, action="query", data=None, *, require_fresh=False,
-              max_backward_skew_ms=0, min_timestamp=None, on_message=None):
+    def query(self, kind, action="query", data=None, *, require_fresh=True,
+              max_backward_skew_ms=DEFAULT_CLOCK_SKEW_MS, min_timestamp=None,
+              on_message=None):
         # Keep this public method strictly read-only.
         self._validate_query_args(kind, action, max_backward_skew_ms, min_timestamp)
+        if self.guarded and self._clock_bounds is None:
+            # Use the first read for timing only. It must never authorize a write.
+            sample = self._query("info", "query", None, True, DEFAULT_CLOCK_SKEW_MS, None, None)
+            if (self.query_rtt_ms > MAX_CLOCK_SAMPLE_RTT_MS
+                    or type(sample.get("code", 200)) is not int or sample.get("code", 200) not in (0, 200)):
+                raise ProtocolError("Could not establish a reliable printer clock sample")
+            margin = self.query_rtt_ms / 2 + CLOCK_MARGIN_MS
+            self._clock_bounds = (self.clock_offset_ms - margin, self.clock_offset_ms + margin)
+        return self._query(kind, action, data, require_fresh or self.guarded,
+                           max_backward_skew_ms, min_timestamp, on_message)
+
+    def _in_clock_window(self, stamp, sent, now):
+        if self._clock_bounds is None:
+            return sent <= stamp <= now + DEFAULT_CLOCK_SKEW_MS
+        low, high = self._clock_bounds
+        return (sent + max(low, -DEFAULT_CLOCK_SKEW_MS) <= stamp
+                <= now + min(high, DEFAULT_CLOCK_SKEW_MS))
+
+    def _query(self, kind, action, data, require_fresh, max_backward_skew_ms, min_timestamp, on_message):
+        key = (kind, action)
+        if self.guarded and key in self._last_stamps:
+            last = self._last_stamps[key]
+            min_timestamp = last if min_timestamp is None else max(last, min_timestamp)
         self.begin_stage('status')
         msgid = str(uuid.uuid4())
+        started = time.monotonic()
         sent_timestamp = int(time.time() * 1000)
         payload = {"type": kind, "action": action, "msgid": msgid,
                    "timestamp": sent_timestamp, "data": data}
         topic = f"{BASE}/slicer/printer/{self.config.type_id}/{self.config.printer_id}/{kind}"
         self.sock.settimeout(self.remaining())
         self.sock.sendall(packet(0x30, string(topic) + json.dumps(payload, separators=(",", ":")).encode()))
-        deadline = self.stage_deadline
-        acknowledged = False
-        while True:
-            message = self._receive_query_message(deadline, require_fresh)
-            if message is None:
+        for result, acknowledged in self._query_reports(kind, msgid, require_fresh, on_message):
+            if not self._is_fresh_report(result, msgid, sent_timestamp, require_fresh,
+                                         max_backward_skew_ms, min_timestamp, acknowledged):
                 continue
-            resp_topic, result, retained = message
-            if on_message is not None and not retained:
-                on_message(resp_topic, result)
-            # FW 2.0.2.2 sends a correlated /response ACK, then a report with
-            # its own msgid. Gate that report by the ACK and fresh timestamp.
-            if result.get("msgid") == msgid and resp_topic.endswith(RESPONSE_SUFFIX):
-                if result.get("code") != 0:
-                    raise ProtocolError("MQTT query rejected")
-                acknowledged = True
+            if require_fresh and not self._record_timing(key, result, sent_timestamp, started):
                 continue
-            if (resp_topic.endswith(f"/{kind}/report")
-                    and result.get("type") == kind
-                    and isinstance(result.get("data"), dict)
-                    and self._is_fresh_report(
-                        result, msgid, sent_timestamp, require_fresh,
-                        max_backward_skew_ms, min_timestamp, acknowledged,
-                    )):
-                return result
+            return result
+
+    def _record_timing(self, key, result, sent, started):
+        stamp = result["timestamp"]
+        if self.guarded:
+            kind, action = key
+            if kind == "file" and result.get("action") != action:
+                return False
+            if self._clock_bounds is not None and not self._in_clock_window(stamp, sent, int(time.time() * 1000)):
+                return False
+            self._last_stamps[key] = stamp
+        self.query_rtt_ms = round((time.monotonic() - started) * 1000)
+        self.clock_offset_ms = round(stamp - sent - self.query_rtt_ms / 2)
+        return True
 
     def start_once(self, payload):
         """One MQTT start publish, one correlated ACK wait; never reconnect/replay.
@@ -486,7 +540,7 @@ class MQTT:
                 continue
             stamp = result.get("timestamp")
             fresh = (type(stamp) in (int, float)
-                     and sent_timestamp <= stamp <= int(time.time() * 1000) + 5000)
+                     and self._in_clock_window(stamp, sent_timestamp, int(time.time() * 1000)))
             if not correlated and not (ack is not None and fresh):
                 continue
             code = result.get("code", 0)
@@ -534,7 +588,7 @@ class MQTT:
         stamp = result.get("timestamp")
         fresh = (
             type(stamp) in (int, float)
-            and sent_timestamp <= stamp <= int(time.time() * 1000) + 5000
+            and self._in_clock_window(stamp, sent_timestamp, int(time.time() * 1000))
         )
         if not correlated and not (ack is not None and fresh):
             return None

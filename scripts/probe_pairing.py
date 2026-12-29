@@ -53,7 +53,7 @@ def main():
         Mock(status=200,read=Mock(return_value=b'{"modelId":20030}'))]
     info = {'model':'Anycubic Kobra X','version':'2.0.2.2','state':'free'}
     class ReadOnlyMQTT:
-        def __init__(self, config): self.config = config
+        def __init__(self, config, *, guarded=False): self.config = config
         def __enter__(self): return self
         def __exit__(self,*args): pass
         def query(self, kind, action='query', data=None, **options):

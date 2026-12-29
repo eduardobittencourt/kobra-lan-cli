@@ -187,7 +187,7 @@ class QualificationTests(unittest.TestCase):
                 return 0x30, string('root/response') + json.dumps({'code': 0, 'msgid': payload['msgid']}).encode()
             if not getattr(client, 'stale', False):
                 client.stale = True
-                return 0x30, string('root/info/report') + json.dumps({'type': 'info', 'msgid': 'old', 'timestamp': payload['timestamp'] - 1000, 'data': {}}).encode()
+                return 0x30, string('root/info/report') + json.dumps({'type': 'info', 'msgid': 'old', 'timestamp': payload['timestamp'] - 6000, 'data': {}}).encode()
             raise ProtocolError('MQTT response timeout')
         with patch.object(client, 'receive', side_effect=receive):
             self.assertRaisesRegex(ProtocolError, 'timeout', client.query, 'info')

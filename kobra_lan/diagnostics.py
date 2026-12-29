@@ -6,7 +6,7 @@ import time
 
 from .config import ProtocolError
 from .mqtt import MQTT, MQTTFailure, MQTTIOFailure
-from .printer import payload_data
+from .printer import HTTP_PROBE_TIMEOUT, check_http_service, payload_data
 from .profiles import ProfileSelectionError
 from .qualification import (
     QUALIFICATION_SUMMARY,
@@ -16,13 +16,14 @@ from .qualification import (
     printer_profile_for_tier,
 )
 
-STAGES = ('configuration', 'dependencies', 'http_tcp', 'mqtt_tcp', 'tls_pin', 'mqtt_auth', 'status', 'compatibility')
+STAGES = ('configuration', 'dependencies', 'http_tcp', 'http_info', 'mqtt_tcp', 'tls_pin', 'mqtt_auth', 'status', 'compatibility')
 STAGE_TIMEOUT = 12
 NETWORK_TIMEOUT = 60
 MESSAGES = {
     'configuration': 'Selected local configuration is loadable',
     'dependencies': 'Required runtime dependencies are importable',
-    'http_tcp': 'Configured HTTP port accepts TCP; HTTP protocol was not tested',
+    'http_tcp': 'Configured HTTP port accepts TCP',
+    'http_info': 'GET /info returned a valid model response',
     'mqtt_tcp': 'Configured MQTT port accepts TCP; authentication was not tested here',
     'tls_pin': 'Server certificate matches the saved fingerprint',
     'mqtt_auth': 'Pinned MQTT authentication and subscription succeeded',
@@ -69,6 +70,7 @@ class DiagnosticReport:
         self.checks = {stage: check(stage, 'skipped', 'dependency_failed', 'A required earlier check did not pass') for stage in STAGES}
         self.exits = []
         self.target = None
+        self.clock = None
 
     def passed(self, stage):
         self.checks[stage] = check(stage, 'passed', 'ok', MESSAGES[stage])
@@ -114,6 +116,21 @@ class DiagnosticReport:
                 self.failed(stage, 'tcp_unavailable', 3, 'Configured port did not accept a bounded TCP connection',
                             'Check the saved address, configured port, LAN mode, power and firewall; do not provision again')
 
+            if stage == 'http_tcp' and self.checks[stage]['status'] == 'passed':
+                self.http_info(cfg, end)
+
+    def http_info(self, cfg, end):
+        try:
+            check_http_service(cfg, timeout=min(HTTP_PROBE_TIMEOUT, budget(end)))
+            self.passed('http_info')
+        except (OSError, ProtocolError) as error:
+            code = 'http_timeout' if isinstance(error, TimeoutError) else 'http_unavailable'
+            if isinstance(error, ProtocolError):
+                code = 'http_invalid_response'
+            self.failed('http_info', code, 2 if isinstance(error, ProtocolError) else 3,
+                        'TCP connected but GET /info did not return a valid printer response',
+                        'Check the printer HTTP service and storage before uploading. Preserve existing attempts.')
+
     def compatibility(self, cfg, info):
         tier = getattr(cfg, 'qualification_tier', QUALIFICATION_TIER_QUALIFIED)
         issue = compatibility_issue(cfg, info)
@@ -154,6 +171,7 @@ class DiagnosticReport:
             with MQTT(cfg, timeout=STAGE_TIMEOUT, deadline=end, observer=self.passed) as client:
                 info = payload_data(client.query('info'))
                 self.passed('status')
+                self.clock = {'estimated_offset_ms': client.clock_offset_ms, 'query_rtt_ms': client.query_rtt_ms}
                 self.compatibility(cfg, info)
         except (MQTTFailure, MQTTIOFailure) as error:
             stage, code, exit_code = mqtt_failure(error)
@@ -169,6 +187,7 @@ class DiagnosticReport:
     def envelope(self):
         exit_code = max(self.exits, default=0)
         result = {'version': 1, 'target': self.target, 'checks': [self.checks[s] for s in STAGES], 'healthy': exit_code == 0}
+        result['clock'] = self.clock
         envelope = {'ok': exit_code == 0, 'result': result}
         if exit_code:
             envelope['error'] = 'Connection diagnosis failed; inspect the ordered checks and next steps'

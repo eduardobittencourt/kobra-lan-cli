@@ -529,7 +529,7 @@ class WatchTransportTests(unittest.TestCase):
     def test_fresh_query_ignores_both_correlated_stale_and_retained_reports(self):
         client = MQTT(config())
         client.sock = Mock()
-        reports = iter(((0x30, -1, "stale"), (0x31, 0, "retained"), (0x30, 0, "fresh")))
+        reports = iter(((0x30, -6000, "stale"), (0x31, 0, "retained"), (0x30, 0, "fresh")))
 
         def receive(deadline):
             sent = client.sock.sendall.call_args.args[0]

@@ -66,7 +66,7 @@ package installation, use `kobra-lan` in place of `./kobra-lan`.
    ./kobra-lan status
    ```
 
-   `doctor` runs eight read-only checks (`configuration` through
+   `doctor` runs nine read-only checks (`configuration` through
    `compatibility`) and confirms Kobra X model `20030` / qualified firmware
    (`2.0.2.2`, `2.0.2.8`, or `2.0.3.0`)—or, for an `--experimental-model` profile,
    experimental read-only compatibility—before `status` queries live printer
@@ -351,7 +351,7 @@ Run `kobra-lan --printer bancada doctor` after saving access. See the
 [diagnostic contract](usage.md#diagnose-a-selected-connection) for stage order,
 12-second stage / 60-second total network limits and exits 0/2/3. A missing local
 config or dependency prevents printer connections. TCP checks do not prove
-protocol support. Pin mismatches fail before MQTT credentials; preserve existing
+protocol support. A separate five-second `GET /info` checks HTTP service health. Pin mismatches fail before MQTT credentials; preserve existing
 trust and inspect locally. Doctor reads fresh status without provisioning or
 requiring idle state and never repairs profile/default/receipt state.
 
