@@ -496,6 +496,18 @@ class MQTTQueryFreshnessTests(unittest.TestCase):
                 self.client.query("info", require_fresh=True, **kwargs)
         self.client.sock.sendall.assert_not_called()
 
+    def test_query_rejects_invalid_correlated_ack_without_republishing(self):
+        def receive(_):
+            request = sent_publish_payload(self.client.sock)
+            return self.publish("root/response", {"msgid": request["msgid"], "code": code})
+
+        for code in (1, False, 0.0, "0", None):
+            with self.subTest(code=code), patch.object(self.client, "receive", side_effect=receive):
+                self.client.sock.reset_mock()
+                with self.assertRaisesRegex(ProtocolError, "MQTT query rejected"):
+                    self.client.query("info")
+                self.client.sock.sendall.assert_called_once()
+
     def test_query_bounded_backward_skew_post_ack_and_min_timestamp(self):
         def receive():
             request = sent_publish_payload(self.client.sock)

@@ -249,9 +249,32 @@ class MQTT:
             return None
         return (topic, result, retained) if isinstance(result, dict) else None
 
-    def _receive_query_message(self, deadline, require_fresh):
-        header, body = self.receive(deadline)
-        return self._decode_query_publish(header, body, deadline, require_fresh)
+    def _query_reports(self, kind, msgid, require_fresh, on_message):
+        """Yield matching reports together with the ACK state at arrival."""
+        deadline = self.stage_deadline
+        acknowledged = False
+        while True:
+            header, body = self.receive(deadline)
+            message = self._decode_query_publish(header, body, deadline, require_fresh)
+            if message is None:
+                continue
+            topic, result, retained = message
+            if on_message is not None and not retained:
+                on_message(topic, result)
+            # FW 2.0.2.2 sends a correlated ACK before a report with its own msgid.
+            if topic.endswith(RESPONSE_SUFFIX) and result.get("msgid") == msgid:
+                self._validate_query_ack(result)
+                acknowledged = True
+                continue
+            if (topic.endswith(f"/{kind}/report") and result.get("type") == kind
+                    and isinstance(result.get("data"), dict)):
+                yield result, acknowledged
+
+    @staticmethod
+    def _validate_query_ack(result):
+        code = result.get("code")
+        if type(code) is not int or code != 0:
+            raise ProtocolError("MQTT query rejected")
 
     @staticmethod
     def _is_fresh_report(result, msgid, sent_timestamp, require_fresh,
@@ -353,25 +376,7 @@ class MQTT:
         topic = f"{BASE}/slicer/printer/{self.config.type_id}/{self.config.printer_id}/{kind}"
         self.sock.settimeout(self.remaining())
         self.sock.sendall(packet(0x30, string(topic) + json.dumps(payload, separators=(",", ":")).encode()))
-        deadline = self.stage_deadline
-        acknowledged = False
-        while True:
-            message = self._receive_query_message(deadline, require_fresh)
-            if message is None:
-                continue
-            resp_topic, result, retained = message
-            if on_message is not None and not retained:
-                on_message(resp_topic, result)
-            # FW 2.0.2.2 sends a correlated /response ACK, then a report with
-            # its own msgid. Gate that report by the ACK and fresh timestamp.
-            if result.get("msgid") == msgid and resp_topic.endswith(RESPONSE_SUFFIX):
-                if type(result.get("code")) is not int or result["code"] != 0:
-                    raise ProtocolError("MQTT query rejected")
-                acknowledged = True
-                continue
-            if (not resp_topic.endswith(f"/{kind}/report") or result.get("type") != kind
-                    or not isinstance(result.get("data"), dict)):
-                continue
+        for result, acknowledged in self._query_reports(kind, msgid, require_fresh, on_message):
             if not self._is_fresh_report(result, msgid, sent_timestamp, require_fresh,
                                          max_backward_skew_ms, min_timestamp, acknowledged):
                 continue
