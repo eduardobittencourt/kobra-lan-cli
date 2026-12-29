@@ -15,6 +15,8 @@ from kobra_lan.cli import main
 from kobra_lan.config import ProtocolError
 from test_client import FakeMQTT, GCODE, config
 
+PRIVATE_DETAIL = "synthetic-private-detail"
+
 
 def response(body, status=200):
     return f"HTTP/1.1 {status} Test\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body
@@ -40,12 +42,12 @@ class Wire:
 
     def sendall(self, data, flags=0):
         if self.stall == len(self.writes):
-            raise TimeoutError("private")
+            raise TimeoutError(PRIVATE_DETAIL)
         self.writes.append(bytes(data))
 
     def recv_into(self, buf, *args):
         if self.stall == "read" and self.raw.tell() == len(self.raw.getvalue()):
-            raise TimeoutError("private")
+            raise TimeoutError(PRIVATE_DETAIL)
         return self.raw.readinto(buf)
 
     def close(self):
@@ -61,7 +63,7 @@ class HTTPTests(unittest.TestCase):
             (response(b'{"modelId":20030}', 302), False),
             (response(b'{"modelId":20030} ')[:-1], False),
             (response(b'{"modelId":20030}' + b' ' * 1048576), False),
-            (response(b'{}'), False), (response(b'[]'), False), (response(b'private'), False),
+            (response(b'{}'), False), (response(b'[]'), False), (response(b'invalid'), False),
         ):
             wire = Wire(raw)
             with patch("socket.create_connection", return_value=wire) as connect:
@@ -105,7 +107,8 @@ class HTTPTests(unittest.TestCase):
 
 class AttemptTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # The receipt path returned by the CLI may contain /private on macOS.
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="private-")))
         self.file = self.root / "test.gcode"
         self.file.write_bytes(GCODE)
         self.sha = hashlib.sha256(GCODE).hexdigest()
@@ -124,7 +127,7 @@ class AttemptTests(unittest.TestCase):
             code = main(["--json", "--state-dir", str(self.root / "state"), "files", "upload",
                          str(self.file), "--name", FakeMQTT.name, "--sha256", self.sha, "--execute"]
                         + (["--quiet"] if quiet else []))
-        self.assertNotIn("private", stdout.getvalue() + stderr.getvalue())
+        self.assertNotIn(PRIVATE_DETAIL, stdout.getvalue() + stderr.getvalue())
         self.assertNotIn("testtoken", stdout.getvalue() + stderr.getvalue())
         return code, json.loads(stdout.getvalue()), stderr.getvalue(), connect.call_count
 
@@ -151,7 +154,8 @@ class AttemptTests(unittest.TestCase):
                 FakeMQTT.posted = True
             return FakeMQTT(*args, **kwargs)
         self.sessions.side_effect = accept
-        wire = Wire(response(b'{"code":200,"status":"private","data":{"private":true}}'))
+        body = {"code": 200, "status": PRIVATE_DETAIL, "data": {PRIVATE_DETAIL: True}}
+        wire = Wire(response(json.dumps(body).encode()))
         code, report, stderr, calls = self.run_cli(wire)
         self.assertEqual((code, calls, self.sessions.call_count), (0, 2, 2))
         self.assertIn("Sending G-code", stderr)
@@ -169,7 +173,7 @@ class AttemptTests(unittest.TestCase):
         self.assertEqual(evidence["bytes_written_locally"], written)
         receipt = next(self.root.rglob("*.json")).read_text()
         self.assertNotIn("testtoken", receipt)
-        self.assertNotIn("private", receipt)
+        self.assertNotIn(PRIVATE_DETAIL, receipt)
         self.assertEqual(json.loads(receipt)["phase"], phase)
         self.assertEqual(len(list(self.root.rglob("*.attempt"))), 1)
         self.assertEqual(self.run_cli(wire)[3], 0)
@@ -191,12 +195,13 @@ class AttemptTests(unittest.TestCase):
         self.assertEqual(evidence["http_status"], 200)
 
     def test_http_error_is_recorded_without_server_text(self):
-        evidence = self.assert_uncertain(Wire(response(b"private", 507)), "http_response_headers", "failed", len(GCODE))
+        wire = Wire(response(PRIVATE_DETAIL.encode(), 507))
+        evidence = self.assert_uncertain(wire, "http_response_headers", "failed", len(GCODE))
         self.assertEqual(evidence["http_status"], 507)
 
     def test_application_error_preserves_only_numeric_code(self):
-        evidence = self.assert_uncertain(Wire(response(b'{"code":10106,"reason":"private"}')),
-                                         "http_result", "failed", len(GCODE))
+        wire = Wire(response(json.dumps({"code": 10106, "reason": PRIVATE_DETAIL}).encode()))
+        evidence = self.assert_uncertain(wire, "http_result", "failed", len(GCODE))
         self.assertEqual(evidence["printer_code"], 10106)
 
     def test_missing_listing_after_success_remains_uncertain(self):
@@ -205,7 +210,7 @@ class AttemptTests(unittest.TestCase):
         self.assertEqual(self.sessions.call_count, 2)
 
     def test_verification_failure_does_not_replay(self):
-        self.sessions.side_effect = [FakeMQTT(config(), guarded=True), TimeoutError("private")]
+        self.sessions.side_effect = [FakeMQTT(config(), guarded=True), TimeoutError(PRIVATE_DETAIL)]
         evidence = self.assert_uncertain(Wire(response(b'{"code":200}')), "mqtt_connect", "timeout", len(GCODE))
         self.assertEqual(evidence["http_status"], 200)
         self.assertEqual(self.sessions.call_count, 2)
