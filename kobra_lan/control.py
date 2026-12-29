@@ -99,7 +99,7 @@ def control_print(config, action, state_dir, *, expected_filename=None):
     with ExitStack() as resources:
         device_fd = resources.enter_context(device_lock(device_dir))
         ensure_directory_bound(device_dir, device_fd, action)
-        client = resources.enter_context(MQTT(config))
+        client = resources.enter_context(MQTT(config, guarded=True))
         info = payload_data(client.query("info", require_fresh=True))
         if info_compatibility_issue(config.type_id, config.printer_id, info) is not None:
             raise ProtocolError("Fresh status could not establish qualified Kobra X identity and firmware")

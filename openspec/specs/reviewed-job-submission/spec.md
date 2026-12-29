@@ -47,9 +47,21 @@ Local `gcode inspect` SHALL parse all `; paint_info = [...]` lines, `T<n>` tool 
 - **WHEN** the remote filename exists or a matching device/file upload attempt is already reserved
 - **THEN** upload refuses without replacing the remote file or repeating the POST
 
+#### Scenario: HTTP preflight failure
+- **WHEN** the bounded GET /info fails before upload
+- **THEN** no reservation or POST is made
+
+#### Scenario: Single streaming POST and independent verification
+- **WHEN** a reviewed upload passes preflight
+- **THEN** the CLI sends one fixed-length multipart POST with bounded waits and local byte progress on stderr unless `--quiet`, then verifies success in a separate pinned MQTT session under the same device lock
+
+#### Scenario: Stale state before a write
+- **WHEN** a report repeats a timestamp or falls outside the guarded session's sampled clock window
+- **THEN** it cannot satisfy the safety check and the timing sample alone never authorizes a write
+
 #### Scenario: Uncertain upload
 - **WHEN** transmission or subsequent verification has an uncertain outcome
-- **THEN** the durable attempt remains, the result explains uncertainty and no retry is performed
+- **THEN** the durable attempt remains, the result records the failing phase, reason and local byte count and no retry is performed
 
 ### Requirement: Serialized upload preflight
 Mutating device operations sharing a device state directory SHALL hold one exclusive `.device.lock` lease (never creating `.upload.lock` or `.start.lock`) across preflight, durable reservation, execution, and verification, regardless of file hash or profile name. Contention SHALL fail before printer access without waiting, retrying, or creating an attempt. Releasing the lease SHALL NOT delete `.device.lock` or attempt markers.
@@ -112,7 +124,7 @@ The CLI SHALL preserve configuration, credentials, device-based receipts, permis
 - **THEN** `print plan` and `print start` do not migrate, modify, or delete those files, do not treat them as an eligible reprint predecessor, and `print start --execute` refuses without sending a start command while those files exist
 
 ### Requirement: Evidence stays qualified
-Both formats SHALL distinguish upload listing/metadata verification from remote byte-hash verification, start acknowledgement from observed activity, and activity from completion or physical quality. `hardware_start_validated` SHALL reflect only the Kobra X `20030` / firmware `2.0.2.2` exact runs and class-level onboard slot-mapping rules (backed by representative live runs) recorded in the centralized qualification registry; unobserved materials, unobserved preparation-flag combinations, and unobserved mapping classes SHALL report `hardware_start_validated: false`.
+Both formats SHALL distinguish metadata checks from remote hashes, start ACKs from observed activity, and activity from completion or quality. `hardware_start_validated` SHALL cover only registry-recorded Kobra X `20030` / `2.0.2.2` runs and onboard mapping classes backed by representative live runs. Unobserved materials, preparation-flag combinations and mapping classes SHALL report false.
 
 #### Scenario: Successful submission
 - **WHEN** an upload is metadata-verified or a start is observed active

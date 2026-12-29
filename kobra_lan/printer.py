@@ -1,6 +1,9 @@
 import http.client
+import io
 import json
 import math
+import socket
+import time
 
 from .cli_output import safe_text
 from .config import ProtocolError
@@ -34,6 +37,137 @@ UNAVAILABLE_PERIPHERALS = {
     "multi_color_box_present": None,
     "usb_disk_present": None,
 }
+
+
+class _DeadlineSocket:
+    """Socket wrapper enforcing an absolute monotonic deadline across multi-read HTTP calls."""
+
+    def __init__(self, raw_sock, deadline):
+        self._sock = raw_sock
+        self._deadline = deadline
+        self.idle_timeout = None
+        self._nonblocking = False
+        self._io_refs = 0
+        self._closed = False
+
+    def _apply_deadline(self):
+        if self._nonblocking or self._deadline is None:
+            return
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("HTTP deadline exceeded")
+        self._sock.settimeout(min(remaining, self.idle_timeout) if self.idle_timeout else remaining)
+
+    def recv(self, bufsize, flags=0):
+        self._apply_deadline()
+        return self._sock.recv(bufsize, flags)
+
+    def recv_into(self, buffer, nbytes=0, flags=0):
+        self._apply_deadline()
+        return self._sock.recv_into(buffer, nbytes, flags)
+
+    def sendall(self, data, flags=0):
+        self._apply_deadline()
+        return self._sock.sendall(data, flags)
+
+    def send(self, data, flags=0):
+        self._apply_deadline()
+        return self._sock.send(data, flags)
+
+    def makefile(self, mode="r", buffering=None):
+        raw = socket.SocketIO(self, mode)
+        self._io_refs += 1
+        if buffering is None or buffering < 0:
+            buffering = io.DEFAULT_BUFFER_SIZE
+        if buffering == 0:
+            return raw
+        return io.BufferedReader(raw, buffering)
+
+    def _decref_socketios(self):
+        if self._io_refs > 0:
+            self._io_refs -= 1
+        if self._closed and self._io_refs <= 0:
+            self._sock.close()
+
+    def fileno(self):
+        return self._sock.fileno()
+
+    def gettimeout(self):
+        return self._sock.gettimeout()
+
+    def settimeout(self, value):
+        self._nonblocking = value is not None and value <= 0
+        self._sock.settimeout(value)
+
+    def setblocking(self, flag):
+        self._nonblocking = not flag
+        self._sock.setblocking(flag)
+
+    def close(self):
+        self._closed = True
+        if self._io_refs <= 0:
+            self._sock.close()
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
+class DeadlineHTTPConnection(http.client.HTTPConnection):
+    """HTTPConnection enforcing an absolute deadline across connect, headers, and body reads."""
+
+    def __init__(self, host, port, *, timeout, deadline=None):
+        super().__init__(host, port, timeout=timeout)
+        self._deadline = deadline
+
+    def connect(self):
+        if self._deadline is not None:
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("HTTP connect deadline exceeded")
+            self.timeout = min(self.timeout, remaining)
+        super().connect()
+        if self._deadline is not None and self.sock is not None:
+            self.sock = _DeadlineSocket(self.sock, self._deadline)
+
+
+HTTP_PROBE_TIMEOUT = 5
+MAX_HTTP_RESPONSE = 1024 * 1024
+
+
+def read_http_object(response):
+    raw = response.read(MAX_HTTP_RESPONSE + 1)
+    if len(raw) > MAX_HTTP_RESPONSE or response.length not in (0, None):
+        raise ProtocolError("Oversized or incomplete HTTP response")
+    try:
+        result = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise ProtocolError("Invalid HTTP JSON response") from None
+    if not isinstance(result, dict):
+        raise ProtocolError("Expected HTTP JSON object")
+    return result
+
+
+def check_http_service(config, *, timeout=HTTP_PROBE_TIMEOUT):
+    """Probe liveness only. HTTP identity never replaces pinned MQTT qualification."""
+    conn = DeadlineHTTPConnection(config.host, config.http_port, timeout=timeout,
+                                  deadline=time.monotonic() + timeout)
+    try:
+        conn.request("GET", "/info", headers={"Connection": "close"})
+        with conn.getresponse() as response:
+            if response.status != 200:
+                raise ProtocolError("HTTP identity request rejected")
+            info = read_http_object(response)
+        if "code" in info:
+            if info["code"] != 200 or not isinstance(info.get("data"), dict):
+                raise ProtocolError("HTTP identity response rejected")
+            info = info["data"]
+        ids = [info[k] for k in ("modelId", "modeId") if k in info]
+        if not ids or any(str(value) != str(config.type_id) for value in ids):
+            raise ProtocolError("HTTP model missing or inconsistent")
+    except http.client.HTTPException:
+        raise ProtocolError("Invalid HTTP identity response") from None
+    finally:
+        conn.close()
 
 
 def public_info(config):

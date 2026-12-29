@@ -270,7 +270,7 @@ def start(config, path, name, slot_map, auto_leveling, vibration, flow, state_di
         starts_fd = open_starts(resources, starts_dir)
         if execute:
             ensure_directory_bound(device_dir, device_fd, "start")
-        client = resources.enter_context(MQTT(config))
+        client = resources.enter_context(MQTT(config, guarded=execute))
         plan = build_plan(config, client, path, name, slot_map, auto_leveling, vibration, flow)
         reviewed_attempt(plan, starts_fd, reprint_from, execute)
         if not execute:

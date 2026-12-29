@@ -24,7 +24,7 @@ class Client:
     slot_status = 5
     starts = 0
     fail_start = False
-    def __init__(self, cfg): pass
+    def __init__(self, cfg, *, guarded=False): self.guarded = guarded
     def __enter__(self): return self
     def __exit__(self, *args): pass
     def query(self, kind, action="query", data=None, *, require_fresh=False):

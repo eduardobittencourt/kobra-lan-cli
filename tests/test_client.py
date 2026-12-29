@@ -38,8 +38,8 @@ class FakeMQTT:
     posted = False
     calls = []
     name = "agent-test.gcode"
-    def __init__(self, config):
-        pass
+    def __init__(self, config, *, guarded=False):
+        assert guarded
     def __enter__(self):
         return self
     def __exit__(self, *args):
@@ -60,6 +60,7 @@ class FakeMQTT:
 
 class UploadTests(unittest.TestCase):
     def setUp(self):
+        self.health = self.enterContext(patch("kobra_lan.upload.check_http_service"))
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.file = self.root / "test.gcode"
@@ -80,7 +81,7 @@ class UploadTests(unittest.TestCase):
             registry.assert_not_called()
 
     def test_new_route_uploads_identical_bytes_once_without_start(self):
-        def uploaded(cfg, target, data, name):
+        def uploaded(cfg, target, data, name, progress):
             self.assertEqual(data, GCODE)
             FakeMQTT.posted = True
             return 200, {'code': 200}
@@ -381,10 +382,10 @@ class UploadTests(unittest.TestCase):
                 execute(cfg, self.file, self.sha, state, FakeMQTT.name)
             mqtt.assert_not_called()
     def test_http_transport_sends_once_and_does_not_redirect(self):
-        response = SimpleNamespace(status=302, read=lambda n: b'{}')
-        conn = unittest.mock.Mock()
-        conn.getresponse.return_value = response
-        with patch("kobra_lan.upload.http.client.HTTPConnection", return_value=conn):
+        response = unittest.mock.MagicMock(status=302)
+        conn = unittest.mock.MagicMock()
+        conn.getresponse.return_value.__enter__.return_value = response
+        with patch("kobra_lan.upload.DeadlineHTTPConnection", return_value=conn):
             with self.assertRaises(ProtocolError): post_once(config(), "/gcode_upload?s=test", GCODE, "agent-test.gcode")
         self.assertEqual(conn.request.call_count, 1)
         self.assertEqual(conn.request.call_args.args[0], "POST")
@@ -414,7 +415,7 @@ class MQTTTests(unittest.TestCase):
                 requests.extend([
                     {"type": "info", "msgid": "unrelated", "timestamp": ts, "data": {"state": "stale"}},
                     {"code": 0, "msgid": mid},
-                    {"type": "info", "msgid": "server-generated", "timestamp": ts - 1000, "data": {"state": "stale"}},
+                    {"type": "info", "msgid": "server-generated", "timestamp": ts - 6000, "data": {"state": "stale"}},
                     {"type": "info", "msgid": "server-generated", "timestamp": ts, "data": {"state": "free"}}])
             result = requests.pop(0)
             topic = "root/response" if 'type' not in result else "root/info/report"

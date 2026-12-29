@@ -127,12 +127,15 @@ This 0.x change replaces `--slot` with `--slot-map`. Read `slot_mapping`
 in place of `selected_slot` on `print plan`, `print start` and `jobs info`,
 and read `material_type` per mapping entry on `jobs info`.
 
-Upload requires both execution controls and never starts a print. Inspection and
+Upload requires both execution controls and never starts a print.
+It checks HTTP health before reserving the attempt, streams progress to
+`stderr` (suppress with `--quiet`) and verifies the file on a new pinned
+MQTT session. See [upload progress and recovery](docs/usage.md#upload-progress-and-recovery). Inspection and
 job history are local and read-only; planning queries the printer without changing
 it. Text is the default; root `--json` selects the versioned machine contract.
 Exit codes are 0 (success, or `camera pipe` downstream pipe closure), 2
 (arguments/protocol/validation), 3 (configuration/dependency/network failure),
-and 130 (interrupted `printer discover`, `print watch`, `camera pipe`, chamber light toggle, lifecycle control, or
+and 130 (interrupted `files upload`, `printer discover`, `print watch`, `camera pipe`, chamber light toggle, lifecycle control, or
 stored-file deletion after publish).
 Global `--config`, `--printer`, `--state-dir` and `--json` precede the command.
 These examples describe the workflow; automated checks use synthetic fixtures.

@@ -29,9 +29,11 @@ def main():
     bundle = Bundle('Synthetic01',20030,'synthetic-user','synthetic-password','synthetic cert','synthetic key')
 
     class ReadOnly:
+        clock_offset_ms = -410
+        query_rtt_ms = 22
         fail_pin = False
         report_changes = {}
-        def __init__(self, config, timeout=12, deadline=None, observer=None):
+        def __init__(self, config, timeout=12, deadline=None, observer=None, *, guarded=False):
             self.observer = observer
         def __enter__(self):
             if self.fail_pin:
@@ -94,12 +96,20 @@ def main():
             assert invoke(['printer','info'])['result']['name']=='bancada'
             root=home/'.config/kobra-lan'
             before={str(p):(p.read_bytes(),p.stat().st_mode) for p in root.rglob('*') if p.is_file()}
-            with patch('kobra_lan.diagnostics.MQTT',ReadOnly), \
+            with patch('kobra_lan.diagnostics.check_http_service') as http_info, \
+                    patch('kobra_lan.diagnostics.MQTT',ReadOnly), \
                     patch('kobra_lan.diagnostics.socket.create_connection',return_value=MagicMock()) as tcp:
-                assert invoke(['doctor'])['result']['healthy']
+                healthy = invoke(['doctor'])['result']
+                assert healthy['healthy'] and healthy['clock']['estimated_offset_ms'] == -410
+                http_info.assert_called_once()
+                http_info.side_effect = TimeoutError
+                unavailable = invoke(['doctor'], expected=3)['result']
+                assert any(c['code'] == 'http_timeout' for c in unavailable['checks'])
+                assert unavailable['checks'][-1]['status'] == 'passed'
+                http_info.side_effect = None
                 ReadOnly.fail_pin=True
                 failed=invoke(['doctor'],expected=2)
-                assert failed['result']['checks'][4]['code']=='pin_mismatch'
+                assert any(c['code'] == 'pin_mismatch' for c in failed['result']['checks'])
                 ReadOnly.fail_pin=False
                 for changes, reason in (({'version': None}, 'qualification_incomplete'),
                                         ({'deviceId': 'Other01'}, 'outside_qualification')):
@@ -108,7 +118,7 @@ def main():
                     assert failed['result']['checks'][-2]['status'] == 'passed'
                     assert failed['result']['checks'][-1]['code'] == reason
                 ReadOnly.report_changes = {}
-                assert tcp.call_count==8
+                assert tcp.call_count==10
                 assert all(c.kwargs['timeout']<=12 for c in tcp.call_args_list)
             assert before=={str(p):(p.read_bytes(),p.stat().st_mode) for p in root.rglob('*') if p.is_file()}
             invoke(['printer','remove','first','--yes'])

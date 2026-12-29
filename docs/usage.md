@@ -22,7 +22,7 @@ Failure: `{"schema_version":1,"ok":false,"error":{"code":"invalid_arguments","me
 An operational failure retains `result` when safe partial information is available.
 Do not parse human text; optional absent fields render as unknown and empty
 collections as none. URLs and terminal controls are removed from display strings.
-The output envelope does not change private receipt or registry schemas.
+Existing receipts and registries remain readable.
 
 | Error code | Exit | Meaning |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ The output envelope does not change private receipt or registry schemas.
 | `validation_failed` | 2 | Selection, trust, protocol, qualification or reviewed-content refusal |
 | `operation_failed` | 3 | Configuration, dependency, I/O or network failure; may retain local partial outcome |
 | `diagnostic_failed` | 2 or 3 | Failed ordered doctor checks; exit 3 takes precedence |
-| `interrupted` | 130 | User interrupted `printer discover`, `print watch`, `camera pipe`, or a chamber light toggle, lifecycle control, or deletion after publish |
+| `interrupted` | 130 | User interrupted `files upload`, `printer discover`, `print watch`, `camera pipe`, or a chamber light toggle, lifecycle control, or deletion after publish |
 
 Every result also includes a `qualification` string with the narrow model/firmware and experimental-start boundary. The `result` payloads retain these command-specific fields. Consumers should
 allow additional safe fields and inspect outcome flags rather than infer success
@@ -56,7 +56,7 @@ from a filename or network acknowledgement.
 | `files info` | `filename`, available safe file details, and additive non-binary `previews` (`preview_present`, `thumbnail_present`) |
 | `files preview` | `filename`, `source` (`"named"` or `"active"`), `kind` (`"preview"` or `"thumbnail"`), `image_field` (`"png_image"` or `"thumbnail"`), `output_path`, `format: "png"`, `width`, `height`, `bytes`, `sha256`, `model`, `firmware`, `experimental: true`, `hardware_preview_validated` |
 | `gcode inspect` | `sha256`, `md5`, `size_bytes`, `remote_filename`, nullable `layer_count`, `slicer_version`, filament/color metadata (`paint_info_present`, ordered `filaments`, `filament_count`, `multicolor`, `tool_indices`, nullable `total_filament_used_g`), operation/qualification flags |
-| `files upload` | Manifest, verification/status flags, timestamp and `receipt_path` |
+| `files upload` | Manifest, verification/status flags, timestamp and `receipt_path`. An uncertain upload includes a partial result with phase, reason and local byte count |
 | `files delete` | `filename`, `device_digest`, model/firmware, `status`, `dry_run: false`, `experimental: true`, `hardware_delete_validated: true`, `local_state`, sanitized `before`/`before_listing`, `ack`/`report`, and `after`/`after_listing` when available |
 | `print plan` | `file_sha256`, `device_digest`, model/firmware, canonical `payload`, `plan_sha256`, `slot_mapping`, `multicolor`, qualification flags, latest local `attempt_id` and `start_status` when available, and `previous_attempt_id` for a reprint review |
 | `print start` | Plan fields, `dry_run: false`, local `attempt_id`, `previous_attempt_id` for a reprint, status/ack/observation evidence and `receipt_path`; an uncertain error may return a subset of that evidence |
@@ -266,6 +266,39 @@ means bounded observation saw the selected project active. Uncertain results
 retain durable reservations and explicitly forbid automatic resend. No outcome
 here claims completed printing or physical quality. Existing configs, receipts
 and device/file markers, including under `--state-dir`, remain authoritative.
+
+### Upload progress and recovery
+
+Before reserving an attempt, the CLI checks `GET /info` within five seconds,
+then verifies the idle state and destination over pinned MQTT. A failed HTTP
+probe sends no POST and creates no attempt. Run `doctor` to distinguish an
+unreachable port from a stalled HTTP service. A successful probe cannot
+guarantee that the firmware will accept a file or has space to store it.
+
+A single fixed-length multipart POST streams the reviewed bytes in 64 KiB
+blocks. The HTTP limits are five seconds to connect, 15 seconds per write,
+30 seconds per response read and 180 seconds overall. Progress goes to
+`stderr` (also in JSON mode). Add `--quiet` to suppress it. A complete local
+write can still be queued in the OS. Only the final verification confirms
+the listing and metadata. The CLI closes the preflight MQTT session before
+the POST, then opens a new read-only session with the same pin to verify
+the upload. Both sessions stay within the original device lock.
+
+After reservation, a failure reports `uncertain_no_retry`, `phase`, `reason`,
+`bytes_written_locally`, `size_bytes` and `elapsed_ms`. Inspect `http_status`
+and `printer_code` when present. Linux may also report `tcp.unsent_bytes`
+and `tcp.peer_window_bytes` on transport failure. A zero window means the
+printer stopped accepting TCP data at that instant. It does not establish
+that storage is full. On supported Linux sockets, queued unacknowledged or
+blocked data has a 35-second TCP user timeout.
+
+- For `http_send` or `http_response_headers` timeouts, check `doctor` and
+  the printer panel for HTTP or storage problems.
+- For `mqtt_connect`, `mqtt_listing`, `mqtt_metadata` or `mqtt_info` failures,
+  check `files list` and `files info`. The POST may already have succeeded.
+- Preserve every attempt even if the file is absent or
+  `receipt_update_failed` is true. Never resend an uncertain upload.
+  Uncertainty retains exit 2. Interrupting an upload exits 130.
 
 ## Extract stored or active file previews
 
@@ -708,7 +741,7 @@ the same `printer_id` and `--state-dir` see identical local history.
 
 ## Guarantees and limitations
 
-- Upload is currently qualified only for model 20030 / firmware 2.0.2.2, Next-generated G-code, and the Kobra X profile. It requires an idle printer with no active project.
+- Upload requires qualified Kobra X model 20030 firmware (see the [compatibility matrix](compatibility.md)), Next-generated G-code and the Kobra X profile. It requires an idle printer with no active project.
 - Hashing and multipart construction use the same bytes in memory. No G-code translation, `print=true` flag, or HTTP redirects.
 - Exclusive reservations are persisted with fsync in `~/.local/share/kobra-lan/uploads/`. Upload receipts and markers are keyed by file SHA-256 under `<device-prefix>/`, while every start attempt (both root starts and reprints) is keyed by its deterministic `attempt_id` under `starts/<device-prefix>/<attempt_id>.attempt` and `<attempt_id>.json` without modifying earlier attempts. Each predecessor can be consumed at most once across processes and restarts.
 - Mutating device commands (`light on|off`, `files upload`, `files delete`, `print start`, and `print pause|resume|cancel`) sharing a device state directory hold a single private shared per-device lease (`.device.lock`) from before printer access until post-action observation ends. A concurrent contender fails before printer access, including for different hashes, operations, or profile names. After an ambiguous response, inspect status/files/receipts and preserve all markers. Different state directories, older binaries and other clients do not share this lease.
@@ -730,6 +763,12 @@ the same `printer_id` and `--state-dir` see identical local history.
 
 
 ## Validation evidence
+
+On 2026-12-29, a Kobra X running firmware `2.0.3.0` passed the nine-stage
+doctor and accepted a single 9,254,888-byte four-color Next 2.0.0.6 upload
+(HTTP 200). A new pinned MQTT session verified the file metadata, including
+207 layers. A separate read confirmed the size and layers. The printer stayed
+idle. This check did not exercise print start or prove remote byte equality.
 
 Manual upload validation: one actual POST of an Autodesk FDM Test generated by Next 2.0.0.3, 6,856,570 bytes, 460 layers, HTTP 200/code 200. Listing and metadata confirmed an estimated time of 1h44m09s and approximately 31.74 g. The printer remained idle without heating. This does not validate physical print quality or the experimental start operation.
 
@@ -993,11 +1032,14 @@ kobra-lan --config "$HOME/.config/kobra-lan/profiles/bancada/config.json" doctor
 ```
 
 Doctor never provisions, repairs, uploads or controls a printer. It performs no
-address scan or retry. It reports eight ordered stages: `configuration`,
-`dependencies`, `http_tcp`, `mqtt_tcp`, `tls_pin`, `mqtt_auth`, `status`,
+address scan or retry. It reports nine ordered stages in the order `configuration`,
+`dependencies`, `http_tcp`, `http_info`, `mqtt_tcp`, `tls_pin`, `mqtt_auth`, `status`,
 `compatibility`. Failed dependencies cause later checks to be `skipped`;
 independent HTTP/MQTT TCP checks continue. HTTP failure does not block MQTT.
-TCP success proves only that a port accepts connections, not protocol support.
+After HTTP TCP success, `http_info` performs one unauthenticated `GET /info`
+with a five-second deadline and checks the model ID. A timeout reports
+`http_timeout`. A malformed response reports `http_invalid_response`.
+The response cannot establish trust or replace MQTT qualification.
 TLS pins are compared before MQTT credentials. One authenticated session requests
 only a fresh correlated `info` report. A busy/printing target can pass.
 Compatibility requires the fresh MQTT report to identify `Anycubic Kobra X`,
@@ -1011,10 +1053,25 @@ Successful connection stages remain passed in both cases. No HTTP identity
 fallback, additional query or trust update is performed.
 
 Each network stage has at most 12 seconds and all network work shares a
-60-second monotonic deadline. No reconnect, provisioning request, HTTP request,
-trust update or state write occurs. Compatibility requires matching Kobra X
+60-second monotonic deadline. No provisioning request, POST, trust update
+or state write occurs. Compatibility requires matching Kobra X
 model 20030 / firmware 2.0.2.2, 2.0.2.8, or 2.0.3.0 identity; a healthy connection does not expand
 hardware qualification or authorize a physical operation.
+
+On fresh status, `result.clock` contains `query_rtt_ms` and
+`estimated_offset_ms` (printer timestamp minus the local query midpoint).
+Negative estimates mean the printer appears behind. Asymmetric transport
+delay affects this estimate. The block is null without a usable report.
+
+MQTT reads reject retained reports by default and allow timestamps from
+five seconds before sending until five seconds beyond receipt. Reports
+with a different message ID require a matching ACK first. Sessions guarding
+writes and pairing use a separate `info` timing sample before relying on
+state. They reject sample round trips over 500 ms and narrow the window
+to the estimated offset plus or minus half the sample round trip and
+100 ms of jitter, within the original bounds. Repeated queries of the
+same type and action require increasing timestamps. Timing data stays in
+the session. No clock is changed.
 
 The JSON `ok` envelope contains `result` even on failure: schema `version: 1`,
 safe `target` metadata (null when unavailable), ordered `checks` and `healthy`.

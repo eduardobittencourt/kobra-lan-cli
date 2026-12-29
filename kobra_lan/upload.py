@@ -4,6 +4,9 @@ from contextlib import contextmanager
 import http.client
 import json
 import re
+import socket
+import struct
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -11,8 +14,11 @@ from urllib.parse import urlsplit
 
 from . import fs
 from .config import ProtocolError
-from .mqtt import MQTT
-from .printer import payload_data, sanitized, file_details, safe_file_details, list_files
+from .mqtt import MQTT, MQTTFailure, MQTTIOFailure
+from .printer import (
+    DeadlineHTTPConnection, check_http_service, file_details, list_files,
+    payload_data, read_http_object, safe_file_details, sanitized,
+)
 from .profiles import open_directory
 from .qualification import (
     KOBRA_X,
@@ -24,6 +30,11 @@ from .qualification import (
 
 MAX_FILE = 128 * 1024 * 1024
 ATTEMPT_SUFFIX = ".attempt"
+HTTP_DEADLINE = 180
+CONNECT_TIMEOUT = 5
+WRITE_TIMEOUT = 15
+RESPONSE_TIMEOUT = 30
+BLOCK_SIZE = 64 * 1024
 
 
 def atomic_json(path, data, *, directory_fd=None):
@@ -64,12 +75,78 @@ def describe(path, remote_name=None):
                   "slicer_version": match.group(1), "operation": "upload_only", "starts_print": False}
 
 
-def multipart(data, name, boundary):
+def _multipart_frames(name, boundary):
     sep = f"--{boundary}\r\n".encode()
     return (sep + b'Content-Disposition: form-data; name="filename"\r\n\r\n' + name.encode() + b"\r\n"
             + sep + f'Content-Disposition: form-data; name="gcode"; filename="{name}"\r\n'.encode()
-            + b"Content-Type: application/octet-stream\r\n\r\n" + data
-            + f"\r\n--{boundary}--\r\n".encode())
+            + b"Content-Type: application/octet-stream\r\n\r\n",
+            f"\r\n--{boundary}--\r\n".encode())
+
+
+def multipart(data, name, boundary):
+    prefix, suffix = _multipart_frames(name, boundary)
+    return prefix + data + suffix
+
+
+class UploadProgress:
+    """Only locally completed writes count. They do not establish remote delivery."""
+
+    def __init__(self, size, callback=None):
+        self.callback = callback
+        self.size = size
+        self.written = 0
+        self.started = time.monotonic()
+        self.last_update = self.started
+        self.phase = "reservation"
+        self.tcp = {}
+        self.http_status = None
+        self.printer_code = None
+
+    def update(self, phase):
+        now = time.monotonic()
+        changed = phase != self.phase
+        self.phase = phase
+        if not self.callback or (not changed and now - self.last_update < 1):
+            return
+        if phase == "http_send":
+            message = f"Sending G-code ({self.written}/{self.size} bytes written locally)"
+        elif phase == "http_response_headers":
+            message = f"Waiting for HTTP response ({self.written} bytes written locally)"
+        elif phase == "mqtt_connect":
+            message = "Checking the stored file in a new MQTT session"
+        elif phase == "http_connect":
+            message = "Connecting to the printer for upload"
+        else:
+            return
+        self.last_update = now
+        try:
+            self.callback(f"{message} [{now - self.started:.1f}s]")
+        except (OSError, ValueError):
+            self.callback = None
+
+    def body(self, prefix, data, suffix):
+        self.update("http_send")
+        yield prefix
+        view = memoryview(data)
+        for offset in range(0, len(data), BLOCK_SIZE):
+            block = view[offset:offset + BLOCK_SIZE]
+            yield block
+            self.written += len(block)
+            self.update("http_send")
+        yield suffix
+
+    def record_tcp(self, sock):
+        # Linux UAPI struct tcp_info. Older kernels expose only a prefix.
+        if sys.platform != "linux" or not hasattr(socket, "TCP_INFO") or sock is None:
+            return
+        try:
+            raw = sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 232)
+            if len(raw) >= 148:
+                self.tcp["unsent_bytes"] = struct.unpack_from("=I", raw, 144)[0]
+            if len(raw) >= 232:
+                self.tcp["peer_window_bytes"] = struct.unpack_from("=I", raw, 228)[0]
+        except OSError:
+            pass
 
 
 def upload_target(config, url):
@@ -81,30 +158,44 @@ def upload_target(config, url):
     return p.path + "?" + p.query
 
 
-def post_once(config, target, data, name):
+def post_once(config, target, data, name, progress=None):
     boundary = "------------------------" + uuid.uuid4().hex
-    body = multipart(data, name, boundary)
+    progress = progress or UploadProgress(len(data))
+    prefix, suffix = _multipart_frames(name, boundary)
     headers = {"User-Agent": "AnycubicSlicerNext/1.3.9.4", "Accept": "*/*",
                "X-BBL-Client-Name": "AnycubicSlicerNext", "X-BBL-Client-Type": "slicer",
                "X-BBL-Client-Version": "01.03.09.04", "X-BBL-Device-ID": str(uuid.uuid4()),
                "X-BBL-Language": "en-US", "X-BBL-OS-Type": "linux", "X-BBL-OS-Version": "Debian",
                "X-File-Length": str(len(data)), "Content-Type": f"multipart/form-data; boundary={boundary}",
-               "Content-Length": str(len(body)), "Connection": "close"}
+               "Content-Length": str(len(prefix) + len(data) + len(suffix)), "Connection": "close"}
     # http.client does not retry or follow redirects. No print flag, no MQTT start.
-    conn = http.client.HTTPConnection(config.host, config.http_port, timeout=180)
+    progress.update("http_connect")
+    conn = DeadlineHTTPConnection(config.host, config.http_port, timeout=CONNECT_TIMEOUT,
+                                  deadline=time.monotonic() + HTTP_DEADLINE)
+    sock = None
     try:
-        conn.request("POST", target, body=body, headers=headers)
-        response = conn.getresponse()
-        raw = response.read(1024 * 1024 + 1)
-        if not 200 <= response.status < 300 or len(raw) > 1024 * 1024:
-            raise ProtocolError("Upload HTTP result is uncertain; do not retry")
-        try:
-            result = json.loads(raw)
-        except ValueError:
-            raise ProtocolError("Upload response is not JSON; do not retry") from None
-        if not isinstance(result, dict):
-            raise ProtocolError("Upload response has unknown shape; do not retry")
-        return response.status, result
+        conn.connect()
+        sock = conn.sock
+        sock.idle_timeout = WRITE_TIMEOUT
+        if sys.platform == "linux" and hasattr(socket, "TCP_USER_TIMEOUT"):
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, (RESPONSE_TIMEOUT + 5) * 1000)
+            except OSError:
+                pass  # Optional bound on queued data after close.
+        progress.update("http_request_headers")
+        conn.request("POST", target, body=progress.body(prefix, data, suffix), headers=headers)
+        progress.update("http_response_headers")
+        sock.idle_timeout = RESPONSE_TIMEOUT
+        with conn.getresponse() as response:
+            progress.http_status = response.status
+            if not 200 <= response.status < 300:
+                raise ProtocolError("Upload HTTP status rejected")
+            progress.update("http_response_body")
+            result = read_http_object(response)
+            return response.status, result
+    except (OSError, http.client.HTTPException):
+        progress.record_tcp(sock)
+        raise
     finally:
         conn.close()
 
@@ -142,7 +233,7 @@ def attempted(parent, sha256):
         return False
 
 
-def execute(config, path, expected_sha256, state_dir, remote_name=None):
+def execute(config, path, expected_sha256, state_dir, remote_name=None, *, on_progress=None):
     require_qualified_tier(config, "files upload")
     data, manifest = describe(path, remote_name)
     if manifest["sha256"] != expected_sha256:
@@ -152,7 +243,7 @@ def execute(config, path, expected_sha256, state_dir, remote_name=None):
     with device_lock(directory) as directory_fd:
         if attempted(directory_fd, manifest["sha256"]):
             raise ProtocolError("Upload already attempted; no network write was repeated")
-        return execute_locked(config, data, manifest, directory, directory_fd)
+        return execute_locked(config, data, manifest, directory, directory_fd, on_progress)
 
 
 @contextmanager
@@ -176,13 +267,17 @@ def device_lock(directory):
         yield parent
 
 
-def execute_locked(config, data, manifest, directory, directory_fd):
-    """Keep listing, reservation, POST and verification in one device lease."""
-    with MQTT(config) as client:
+def _preflight(config, manifest):
+    try:
+        check_http_service(config)
+    except (ProtocolError, OSError) as error:
+        failure = ProtocolError("GET /info failed before reservation. No POST sent. Run doctor and check printer HTTP service.")
+        failure.exit_code = 3 if isinstance(error, OSError) else 2
+        raise failure from None
+    with MQTT(config, guarded=True) as client:
         info = payload_data(client.query("info"))
         if info_compatibility_issue(config.type_id, config.printer_id, info) is not None:
             raise ProtocolError("Device model/firmware is outside the qualified upload configuration")
-        before = info
         # FW 2.0.2.2 reports free in info/report; print/query gives no report idle.
         if info.get("state") != "free" or info.get("project"):
             raise ProtocolError("Printer is not in a qualified idle print state; upload blocked")
@@ -191,49 +286,110 @@ def execute_locked(config, data, manifest, directory, directory_fd):
             raise ProtocolError("Remote filename already exists; no overwrite was attempted")
         url = (info.get("urls") or {}).get("fileUploadurl", "")
         target = upload_target(config, url)
-        receipt = {**manifest, "timestamp": int(time.time()), "host": config.host,
-                   "status": "attempt_reserved", "before": sanitized(before)}
-        receipt_path = reserve(directory, manifest, directory_fd=directory_fd)
+        return target, sanitized(info)
+
+
+def _uncertain(error, progress, receipt, receipt_path, directory_fd):
+    interrupted = isinstance(error, KeyboardInterrupt)
+    timeout = (isinstance(error, TimeoutError)
+               or isinstance(error, MQTTFailure) and error.code == "timeout"
+               or isinstance(error, MQTTIOFailure) and error.timed_out)
+    reason = "timeout" if timeout else "failed"
+    if interrupted:
+        reason = "interrupted"
+    evidence = {
+        "status": "uncertain_no_retry", "phase": progress.phase, "reason": reason,
+        "bytes_written_locally": progress.written, "size_bytes": progress.size,
+        "elapsed_ms": round((time.monotonic() - progress.started) * 1000),
+        "starts_print": False,
+    }
+    if progress.tcp:
+        evidence["tcp"] = progress.tcp
+    if progress.http_status is not None:
+        evidence["http_status"] = progress.http_status
+    if progress.printer_code is not None:
+        evidence["printer_code"] = progress.printer_code
+    receipt.update(evidence)
+    try:
         atomic_json(receipt_path, receipt, directory_fd=directory_fd)
-        try:
-            ensure_directory_bound(directory, directory_fd)
-            status, result = post_once(config, target, data, manifest["remote_filename"])
-            if result.get("code") != 200:
-                raise ProtocolError("Printer did not return its qualified upload success code")
-            # Only non-secret response fields are persisted or printed.
-            receipt["http_status"] = status
-            receipt["response"] = {k: result[k] for k in ["code", "status", "success"] if k in result}
-            receipt["response_data_fields"] = sorted(result.get("data", {}).keys()) if isinstance(result.get("data"), dict) else []
-            receipt["status"] = "http_response_received_unverified"
-            atomic_json(receipt_path, receipt, directory_fd=directory_fd)
-            verify_uploaded(client, manifest, len(data), receipt, receipt_path, directory_fd, model_id=config.type_id)
-            ensure_directory_bound(directory, directory_fd)
-        except Exception:
-            receipt["status"] = "uncertain_no_retry"
-            atomic_json(receipt_path, receipt, directory_fd=directory_fd)
-            raise ProtocolError("Upload/verification is uncertain; attempt recorded, do not resend") from None
-        return {**receipt, "receipt_path": str(receipt_path)}
+    except (OSError, ProtocolError):
+        evidence["receipt_update_failed"] = True
+    hint = "Check doctor and files list."
+    if progress.tcp.get("peer_window_bytes") == 0:
+        hint = "Printer TCP receive window is zero. Check HTTP service and storage."
+    failure = ProtocolError(
+        f"Upload uncertain during {progress.phase} ({reason}). {hint} Preserve the attempt and do not resend."
+    )
+    failure.result = evidence
+    failure.exit_code = 130 if interrupted else 2
+    return failure
 
 
-def verify_uploaded(client, manifest, size, receipt, receipt_path, directory_fd, *, model_id=KOBRA_X.model_id):
-    # Only reads may be polled. Never repeat the HTTP POST.
+def execute_locked(config, data, manifest, directory, directory_fd, on_progress=None):
+    """Keep both pinned sessions and the single POST inside the same device lease."""
+    target, before = _preflight(config, manifest)
+    progress = UploadProgress(len(data), on_progress)
+    receipt = {**manifest, "timestamp": int(time.time()), "host": config.host,
+               "status": "attempt_reserved", "before": before}
+    receipt_path = reserve(directory, manifest, directory_fd=directory_fd)
+    try:
+        atomic_json(receipt_path, receipt, directory_fd=directory_fd)
+        ensure_directory_bound(directory, directory_fd)
+        status, result = post_once(config, target, data, manifest["remote_filename"], progress)
+        progress.http_status = status
+        receipt["http_status"] = status
+        progress.update("http_result")
+        code = result.get("code")
+        if type(code) is int and 0 <= code <= 999999:
+            progress.printer_code = code
+        if progress.printer_code != 200:
+            raise ProtocolError("Printer did not return its qualified upload success code")
+        receipt["response"] = {"code": 200}
+        if type(result.get("success")) is bool:
+            receipt["response"]["success"] = result["success"]
+        if result.get("status") in ("ok", "success", 200):
+            receipt["response"]["status"] = result["status"]
+        fields = result.get("data")
+        receipt["response_data_fields"] = sorted(
+            k for k in ("filename", "size", "file_size", "path", "md5") if isinstance(fields, dict) and k in fields
+        )
+        receipt["status"] = "http_response_received_unverified"
+        progress.update("record_http")
+        atomic_json(receipt_path, receipt, directory_fd=directory_fd)
+        progress.update("mqtt_connect")
+        with MQTT(config, guarded=True) as verifier:
+            verify_uploaded(verifier, manifest, len(data), receipt, config, progress)
+        progress.update("record_verified")
+        ensure_directory_bound(directory, directory_fd)
+        receipt["status"] = "uploaded_verified_by_listing_and_metadata"
+        receipt["remote_byte_hash_verified"] = False
+        atomic_json(receipt_path, receipt, directory_fd=directory_fd)
+        ensure_directory_bound(directory, directory_fd)
+    except (Exception, KeyboardInterrupt) as error:
+        raise _uncertain(error, progress, receipt, receipt_path, directory_fd) from None
+    return {**receipt, "receipt_path": str(receipt_path)}
+
+
+def verify_uploaded(client, manifest, size, receipt, config, progress):
+    progress.update("mqtt_listing")
     records = list_files(client)
     matches = [r for r in records if r.get("filename") == manifest["remote_filename"]]
     if len(matches) != 1 or matches[0].get("size") != size:
         raise ProtocolError("Remote file presence/size not confirmed")
     receipt["remote_listing"] = matches[0]
+    progress.update("mqtt_metadata")
     details = safe_file_details(file_details(client, manifest["remote_filename"]))
     receipt["remote_details"] = details
     if (details.get("file_size") != size
             or details.get("layer_count") != manifest["layer_count"]
-            or not is_qualified_remote_model(model_id, details.get("printer_model"))):
+            or not is_qualified_remote_model(config.type_id, details.get("printer_model"))):
         raise ProtocolError("Remote metadata does not match the reviewed file")
+    progress.update("mqtt_info")
     after = payload_data(client.query("info"))
+    if info_compatibility_issue(config.type_id, config.printer_id, after) is not None:
+        raise ProtocolError("Post-upload printer qualification failed")
     receipt["after"] = sanitized(after)
     receipt["active_project_after"] = sanitized(after.get("project") or {})
-    receipt["status"] = "uploaded_verified_by_listing_and_metadata"
-    receipt["remote_byte_hash_verified"] = False
-    atomic_json(receipt_path, receipt, directory_fd=directory_fd)
 
 
 def ensure_directory_bound(directory, directory_fd, operation="upload"):

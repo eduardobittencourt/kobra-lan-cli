@@ -381,6 +381,7 @@ def build_parser():
     p.add_argument("--name")
     p.add_argument("--execute", action="store_true", required=True)
     p.add_argument("--sha256", required=True, help="Reviewed file SHA-256 from gcode inspect")
+    p.add_argument("--quiet", action="store_true", help="Suppress upload progress on stderr")
     p = files.add_parser("delete", help="Experimental removal of one root file; requires --execute",
                          description=f"Experimental single-shot deletion on {QUALIFICATION_SUMMARY} "
                                      f"(hardware_delete_validated: {delete_validated}). Requires an idle printer with no active job. "
@@ -493,6 +494,7 @@ def main(argv=None):
     json_mode = root_json(argv)
     pipe_mode = (not json_mode) and argv_is_camera_pipe(argv)
     discover_mode = False
+    upload_mode = False
     watch = None
     state_dir = None
     try:
@@ -520,6 +522,7 @@ def main(argv=None):
             except PreviewArgumentError as error:
                 raise ArgumentFailure(str(error)) from None
         if args.command == "files" and args.files_command == "upload":
+            upload_mode = True
             if not re.fullmatch(r"[0-9a-fA-F]{64}", args.sha256):
                 raise ArgumentFailure("Upload requires a full --sha256 from gcode inspect and --execute")
             args.sha256 = args.sha256.lower()
@@ -660,6 +663,9 @@ def main(argv=None):
         if pipe_mode:
             print("Error (interrupted): Camera pipe interrupted", file=sys.stderr)
             return 130
+        if upload_mode:
+            emit(json_mode, code="interrupted", message="Upload interrupted. Preserve any attempt and check files list.")
+            return 130
         if discover_mode:
             emit(json_mode, code="interrupted", message="LAN printer discovery interrupted")
             return 130
@@ -708,7 +714,8 @@ def _operate_files(args, config):
         return delete_file(config, args.name, args.state_dir)
     if not args.sha256:
         raise ProtocolError("--sha256 is required for an actual upload")
-    return execute(config, args.file, args.sha256, args.state_dir, args.name)
+    progress = None if args.quiet else (lambda line: print(line, file=sys.stderr, flush=True))
+    return execute(config, args.file, args.sha256, args.state_dir, args.name, on_progress=progress)
 
 
 def _operate_print(args, config):

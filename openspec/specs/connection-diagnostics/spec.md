@@ -14,11 +14,19 @@ Help users identify configuration and connection failures through bounded read-o
 - **THEN** doctor reports the failed local stage and a concrete next step, marks dependent checks skipped and opens no printer connection
 
 ### Requirement: Bounded staged checks
-Doctor SHALL report configuration, dependencies, HTTP TCP reachability, MQTT TCP reachability, pinned TLS, MQTT authentication, fresh status and compatibility as distinct stages. Each stage SHALL be `passed`, `failed` or `skipped`, with safe reason codes and next steps. Network stages SHALL have finite timeouts and SHALL NOT automatically retry.
+Doctor SHALL report configuration, dependencies, HTTP TCP reachability, bounded HTTP identity read, MQTT TCP reachability, pinned TLS, MQTT authentication, fresh status and compatibility as distinct stages. Each stage SHALL be `passed`, `failed` or `skipped`, with safe reason codes and next steps. Network stages SHALL have finite timeouts and SHALL NOT automatically retry.
 
 #### Scenario: HTTP unavailable but MQTT usable
 - **WHEN** the configured HTTP port refuses connections but MQTT is reachable
 - **THEN** the HTTP stage fails while independent MQTT/status checks run, and the result explains that upload/provisioning connectivity is unavailable
+
+#### Scenario: Stalled HTTP service with healthy MQTT
+- **WHEN** TCP connects but GET /info times out within its five-second budget
+- **THEN** `http_info` fails independently and pinned MQTT diagnosis continues within the shared deadline
+
+#### Scenario: Clock estimate
+- **WHEN** a fresh pinned status report arrives
+- **THEN** doctor reports the estimated printer offset from the local query midpoint and the round trip in milliseconds without changing either clock
 
 #### Scenario: MQTT timeout
 - **WHEN** a MQTT connection attempt times out
@@ -40,7 +48,7 @@ Doctor SHALL compare the server TLS fingerprint to the saved pin before sending 
 - **THEN** doctor can succeed without requiring idle state or changing the ongoing job
 
 ### Requirement: Explicit compatibility results
-Doctor SHALL distinguish connectivity from qualification and expose `qualification_tier`. Fresh MQTT `info` SHALL confirm the paired model, valid firmware (allowlisted on `qualified`; printable ASCII on `experimental_readonly`), and valid state; optional `deviceId`/`modelId`/`modeId` SHALL match when supplied and be disclosed when omitted. Missing required evidence SHALL fail `qualification_incomplete`; conflicts SHALL fail `outside_qualification`. Doctor SHALL NOT retry, fall back, or expand qualification.
+Doctor SHALL report connectivity separately from `qualification_tier`. Fresh MQTT `info` SHALL confirm the paired model, valid state and firmware (allowlisted for `qualified`, printable ASCII for `experimental_readonly`). Doctor SHALL verify supplied `deviceId`/`modelId`/`modeId` and name omissions. Missing evidence SHALL fail `qualification_incomplete` and conflicts SHALL fail `outside_qualification`. Doctor SHALL NOT retry, fall back or expand qualification.
 
 #### Scenario: Qualified firmware omits optional MQTT identifiers
 - **WHEN** a pinned authenticated target reports the qualified model name, firmware and valid state but omits some or all optional device/model identifiers
@@ -63,7 +71,7 @@ Doctor SHALL distinguish connectivity from qualification and expose `qualificati
 - **THEN** compatibility fails with `outside_qualification` and exit 2
 
 ### Requirement: Sanitized diagnostic result and exit status
-Doctor SHALL emit readable text by default or one shared versioned JSON envelope with global `--json`, containing ordered stages, an overall health result and safe next steps, without raw config, credential bundles, certificate bodies or token-bearing reports. Exit 0 SHALL mean all required stages passed; exit 2 SHALL indicate validation/trust/protocol/compatibility failure; exit 3 SHALL indicate local configuration/dependency/I/O or network failure. If failures mix, exit 3 SHALL take precedence.
+Doctor SHALL emit ordered stages, health and safe next steps in readable text or one versioned JSON envelope with global `--json`. It SHALL omit raw config, credentials, certificates and token-bearing reports. Exit 0 SHALL mean all required stages passed. Exit 2 SHALL indicate validation, trust, protocol or compatibility failure. Exit 3 SHALL indicate local configuration, dependency, I/O or network failure and take precedence over exit 2.
 
 #### Scenario: Structured failure report
 - **WHEN** any diagnostic stage fails

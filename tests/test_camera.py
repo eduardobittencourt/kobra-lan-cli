@@ -102,7 +102,7 @@ class FakeCameraMQTT:
     stop_hook = None
     sessions = 0
 
-    def __init__(self, config, timeout=12, deadline=None, observer=None):
+    def __init__(self, config, timeout=12, deadline=None, observer=None, *, guarded=False):
         self.config = config
         self.timeout = timeout
         self.deadline = deadline
