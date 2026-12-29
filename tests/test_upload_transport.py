@@ -182,7 +182,8 @@ class AttemptTests(unittest.TestCase):
     def test_send_timeout_reports_only_complete_blocks(self):
         self.file.write_bytes(GCODE + b"X" * upload.BLOCK_SIZE)
         self.sha = hashlib.sha256(self.file.read_bytes()).hexdigest()
-        with patch("sys.platform", "linux"), patch.object(socket, "TCP_INFO", 11, create=True):
+        # Keep the real platform for filesystem checks, including macOS /var aliases.
+        with patch.object(upload, "sys", platform="linux"), patch.object(socket, "TCP_INFO", 11, create=True):
             evidence = self.assert_uncertain(Wire(stall=3), "http_send", "timeout", upload.BLOCK_SIZE)
         self.assertEqual(evidence["tcp"], {"unsent_bytes": 417866, "peer_window_bytes": 0})
 
